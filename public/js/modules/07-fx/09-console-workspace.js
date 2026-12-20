@@ -116,6 +116,7 @@ var FX_CONSOLE_LAYOUT = [
         fxConsoleItem('t-desktopLyricsClickThrough', '桌面歌词锁定', '鼠标穿透 防误触'),
         fxConsoleItem('t-desktopLyricsCinema', '桌面歌词电影震动', '桌面歌词 鼓点'),
         fxConsoleItem('t-desktopLyricsHighlight', '桌面歌词高亮跟随', '桌面逐字高亮'),
+        fxConsoleItem('t-desktopLyricsTranslation', '显示翻译', '桌面歌词 翻译 双语 是否显示 与主歌词一致'),
         fxConsoleItem('fx-desktoplyricssize', '桌面歌词大小', '桌面字号'),
         fxConsoleItem('fx-desktoplyricsopacity', '桌面歌词透明度', '桌面歌词透明'),
         fxConsoleItem('fx-desktoplyricsy', '桌面歌词高度', '桌面位置'),

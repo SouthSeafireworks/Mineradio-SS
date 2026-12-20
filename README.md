@@ -117,6 +117,8 @@ Windows 用户可以从本次发布公告列出的新网盘入口下载安装包
 
 ## 开发运行
 
+网易云播放上报需要 Python 3.10+，在项目目录运行 `python -m pip install -r requirements.txt`。默认调用 Windows 的 `python`（其他系统为 `python3`），可用 `MINERADIO_PYTHON` 指定解释器路径。Windows 打包机另需 `python -m pip install pyinstaller`，打包时会把上报程序连同运行环境放进 `resources/`，使用安装包的用户无需另外安装 Python。
+
 ```bash
 npm install
 npm start

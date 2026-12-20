@@ -53,6 +53,16 @@ module.exports = async function afterPack(context) {
   if (!fs.existsSync(exePath)) throw new Error(`Mineradio executable was not found: ${exePath}`);
   if (!fs.existsSync(iconPath)) throw new Error(`Mineradio icon was not found: ${iconPath}`);
 
+  // Keep the Python runtime outside app.asar for both Windows build profiles.
+  const project = context.packager.projectDir;
+  const workDir = path.join(project, 'output', 'listen-build');
+  fs.mkdirSync(workDir, { recursive: true });
+  execFileSync(process.env.MINERADIO_PYTHON || 'python', [
+    '-m', 'PyInstaller', '--noconfirm', '--onedir', '--name', 'mineradio-listen',
+    '--log-level', 'WARN', '--specpath', workDir, '--workpath', workDir,
+    '--distpath', path.join(context.appOutDir, 'resources'), path.join(project, 'main.py'),
+  ], { cwd: project, stdio: 'inherit' });
+
   const version = context.packager.appInfo.version;
   console.log(`  • injecting Mineradio resources  rcedit=${rceditPath}`);
   execFileSync(rceditPath, [

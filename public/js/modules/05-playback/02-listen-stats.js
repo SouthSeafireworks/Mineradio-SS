@@ -1,5 +1,8 @@
 var HOME_LISTEN_ROLLUP_V2_KEY = 'mineradio-listen-rollup-v2';
+var HOME_LISTEN_PENDING_REPORTS_KEY = 'mineradio-listen-pending-reports-v1';
 var listenSessionSerial = 0;
+var listenReportFlushTimer = 0;
+var listenReportInFlight = false;
 
 function emptyListenRollupV2() {
   return { version: 2, totalListenMs: 0, sessions: 0, daily: {}, updatedAt: 0 };
@@ -78,9 +81,116 @@ function listenReportProvider(snapshot) {
   }
   return provider;
 }
+function isNeteaseListenSession(session) {
+  var provider = listenReportProvider(session && session.song);
+  return provider === 'netease' || provider === 'cloud';
+}
+function loadPendingListenReports() {
+  try {
+    var raw = localStorage.getItem(HOME_LISTEN_PENDING_REPORTS_KEY);
+    if (!raw) return [];
+    var parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter(function (item) {
+      return item && typeof item === 'object' && item.sessionId;
+    }).slice(0, 40) : [];
+  } catch (e) {
+    return [];
+  }
+}
+function savePendingListenReports(list) {
+  try {
+    localStorage.setItem(HOME_LISTEN_PENDING_REPORTS_KEY, JSON.stringify((Array.isArray(list) ? list : []).slice(-40)));
+  } catch (e) { }
+}
+function listenReportKey(item) {
+  return String(item.sessionId) + (item.action === 'startplay' ? ':startplay' : '');
+}
+function enqueueListenReport(payload) {
+  if (!payload || !payload.sessionId) return false;
+  var key = listenReportKey(payload);
+  var list = loadPendingListenReports().filter(function (item) {
+    return listenReportKey(item) !== key;
+  });
+  list.push(payload);
+  savePendingListenReports(list);
+  return true;
+}
+function removePendingListenReport(key) {
+  var list = loadPendingListenReports().filter(function (item) {
+    return listenReportKey(item) !== key;
+  });
+  savePendingListenReports(list);
+}
+function scheduleListenReportFlush(delay) {
+  if (listenReportFlushTimer) clearTimeout(listenReportFlushTimer);
+  listenReportFlushTimer = setTimeout(function () {
+    listenReportFlushTimer = 0;
+    flushPendingListenReports();
+  }, Math.max(200, Number(delay) || 0));
+}
+function flushPendingListenReports() {
+  // A new track or an online event can arrive while the queue head is still pending.
+  if (listenReportInFlight || typeof fetch !== 'function') return;
+  if (listenReportFlushTimer) {
+    clearTimeout(listenReportFlushTimer);
+    listenReportFlushTimer = 0;
+  }
+  var pending = loadPendingListenReports();
+  if (!pending.length) return;
+  var payload = pending[0];
+  var key = listenReportKey(payload);
+  var body = '';
+  try {
+    body = JSON.stringify(payload);
+  } catch (e) {
+    payload.context = null;
+    try {
+      body = JSON.stringify(payload);
+    } catch (serializeError) {
+      removePendingListenReport(key);
+      scheduleListenReportFlush(60);
+      return;
+    }
+  }
+  var controller = typeof AbortController === 'function' ? new AbortController() : null;
+  var timeoutId = controller ? setTimeout(function () { controller.abort(); }, payload.action ? 20000 : 3500) : null;
+  var options = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: body,
+    keepalive: true,
+  };
+  if (controller) options.signal = controller.signal;
+  listenReportInFlight = true;
+  function failed() {
+    listenReportInFlight = false;
+    if (timeoutId) clearTimeout(timeoutId);
+    // A stale start is not useful enough to hold up the duration or the next track.
+    if (payload.action === 'startplay') removePendingListenReport(key);
+    scheduleListenReportFlush(payload.action === 'startplay' ? 80 : 12000);
+  }
+  try {
+    Promise.resolve(fetch('/api/listen/report', options)).then(function (response) {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (!response || !response.ok) throw new Error('LISTEN_REPORT_HTTP_' + (response && response.status || 0));
+      return response.json().catch(function () { return {}; });
+    }).then(function (result) {
+      if (result && result.accepted === false && result.reason !== 'LISTEN_REPORT_NOT_ELIGIBLE' && result.error) {
+        throw new Error(result.error);
+      }
+      removePendingListenReport(key);
+      listenReportInFlight = false;
+      scheduleListenReportFlush(80);
+    }).catch(failed);
+  } catch (e) {
+    failed();
+  }
+}
 function reportListenSession(record, session, durationMs) {
-  if (typeof fetch !== 'function' || !record || !session) return;
+  if (!record || !session) return;
   var snapshot = session.song || {};
+  if (snapshot.trial || snapshot.type === 'local' || snapshot.type === 'podcast' ||
+      snapshot.sourceKey === 'local' || snapshot.sourceKey === 'podcast') return;
   var payload = {
     sessionId: session.sessionId || '',
     provider: listenReportProvider(snapshot),
@@ -106,35 +216,12 @@ function reportListenSession(record, session, durationMs) {
     completed: !!record.completed,
     context: record.context || null,
   };
-  var body = '';
-  try {
-    body = JSON.stringify(payload);
-  } catch (e) {
-    payload.context = null;
-    try {
-      body = JSON.stringify(payload);
-    } catch (serializeError) {
-      return;
-    }
+  if (isNeteaseListenSession(session)) {
+    payload.action = record.action || 'play';
+    if (payload.action === 'play') payload.end = session.end || 'ui';
   }
-  var controller = typeof AbortController === 'function' ? new AbortController() : null;
-  var timeoutId = controller ? setTimeout(function () { controller.abort(); }, 3500) : null;
-  var options = {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: body,
-    keepalive: true,
-  };
-  if (controller) options.signal = controller.signal;
-  try {
-    Promise.resolve(fetch('/api/listen/report', options)).then(function () {
-      if (timeoutId) clearTimeout(timeoutId);
-    }, function () {
-      if (timeoutId) clearTimeout(timeoutId);
-    });
-  } catch (e) {
-    if (timeoutId) clearTimeout(timeoutId);
-  }
+  if (!enqueueListenReport(payload)) return;
+  flushPendingListenReports();
 }
 
 function loadListenStatsState() {
@@ -171,7 +258,8 @@ function listenSongSnapshot(song) {
     providerSongId: song.providerSongId || song.provider_song_id || '',
     spotifyId: song.spotifyId || song.spotify_id || '',
     uri: song.spotifyUri || song.uri || '',
-    type: song.type || 'song',
+    type: song.localUrl ? 'local' : (song.type || 'song'),
+    trial: !!song.trial,
     sourceKey: song.source || song.provider || '',
     name: song.name || song.title || '未知歌曲',
     artist: song.artist || '',
@@ -182,55 +270,136 @@ function listenSongSnapshot(song) {
     duration: Number(song.duration) || 0,
   };
 }
+function prepareListenSessionSwitch(nextSong, continuing) {
+  if (continuing && listenSession && isNeteaseListenSession(listenSession) &&
+      nextSong && queueItemKey(nextSong) === listenSession.key) {
+    tickListenSessionSnapshot(listenSession, true);
+    // A stream replacement may reset currentTime before restoring the old position.
+    listenSession.reloading = true;
+    return;
+  }
+  finalizeListenSession(false, nextSong && nextSong.localUrl ? 'interrupt' : 'ui');
+}
+function resetListenClock(session, media) {
+  session.lastWallAt = Date.now();
+  session.lastAudioTime = media && isFinite(media.currentTime) ? media.currentTime : 0;
+}
 function beginListenSession(song, context) {
   if (!song) return;
   var snap = listenSongSnapshot(song);
   if (!snap.key) return;
   if (listenSession && listenSession.key !== snap.key) finalizeListenSession(false);
+  // The progress timer can see the playing element before playAudio() resolves.
+  if (listenSession && listenSession.key === snap.key) {
+    if (listenSession.reloading) resetListenClock(listenSession, audio);
+    listenSession.reloading = false;
+    listenSession.song.trial = listenSession.song.trial || snap.trial;
+    return;
+  }
+  if (isNeteaseListenSession({ song: snap }) && (!audio || audio.paused || audio.ended)) return;
+  context = context || activeRadioContext || null;
+  // Snapshot the originating playlist before switching queues can replace it.
+  if (isNeteaseListenSession({ song: snap }) && !(context && context.playlistId) &&
+      typeof queueHydrationState !== 'undefined' && queueHydrationState &&
+      queueHydrationState.provider === 'netease' && typeof playQueue !== 'undefined' &&
+      queueHydrationState.queueRef === playQueue && queueHydrationState.sourceId) {
+    context = Object.assign({}, context, { playlistId: queueHydrationState.sourceId });
+  }
   listenSession = {
     sessionId: createListenSessionId(),
     key: snap.key,
     song: snap,
-    context: context || activeRadioContext || null,
+    context: context,
     startedAt: Date.now(),
     lastWallAt: Date.now(),
     lastAudioTime: audio && isFinite(audio.currentTime) ? audio.currentTime : 0,
     listenMs: 0,
     maxProgress: 0,
+    platformReported: false,
   };
+  if (isNeteaseListenSession(listenSession)) {
+    reportListenSession({ action: 'startplay', listenMs: 0, context: context }, listenSession, 0);
+  }
 }
 function tickListenSessionSnapshot(session, force) {
-  if (!session || !audio || !audio.duration || audio.paused) return;
+  if (!session || session.reloading || !audio || !isFinite(audio.currentTime)) return;
+  if (audio.__mineradioQueueItemKey && audio.__mineradioQueueItemKey !== session.key) return;
+  if (audio.seeking) return;
+  if (audio.paused && !force) return;
   var now = Date.now();
   var audioTime = isFinite(audio.currentTime) ? audio.currentTime : 0;
   var deltaByAudio = Math.max(0, audioTime - (session.lastAudioTime || 0)) * 1000;
   var deltaByWall = Math.max(0, now - (session.lastWallAt || now));
-  var delta = deltaByAudio > 0 ? Math.min(deltaByAudio, deltaByWall || deltaByAudio, 4200) : 0;
-  if (force && delta <= 0) delta = Math.min(deltaByWall, 1500);
-  if (delta > 0 && delta < 8000) session.listenMs += delta;
+  // A forced snapshot (pause, switch, exit) must not credit a stalled clock.
+  session.listenMs += Math.min(deltaByAudio, deltaByWall, 4200);
   session.lastWallAt = now;
   session.lastAudioTime = audioTime;
   session.maxProgress = Math.max(session.maxProgress || 0, audio.duration ? audioTime / audio.duration : 0);
 }
+function handleListenSeek(media, eventName) {
+  var session = listenSession;
+  if (!session || session.reloading || media !== audio) return;
+  if (media.__mineradioQueueItemKey && media.__mineradioQueueItemKey !== session.key) return;
+  // Native loop rewinds without firing 'ended'. A manual seek also rewinds,
+  // but is covered by the progress bar's drag/settle interval.
+  var manual = typeof progressDragState !== 'undefined' &&
+    (progressDragState.active || progressDragState.previewSettleMedia === media);
+  if (eventName === 'seeking' && media.loop && !manual && !media.paused &&
+      isNeteaseListenSession(session) && media.duration > 3 && media.currentTime < 0.5 &&
+      session.lastAudioTime >= media.duration - 0.75 && session.lastAudioTime <= media.duration) {
+    var song = currentCoverSong();
+    finalizeListenSession(true, 'playend');
+    if (song && queueItemKey(song) === session.key) beginListenSession(song, session.context);
+    return;
+  }
+  resetListenClock(session, media);
+}
 function updateListenStatsTick(force) {
-  if (!audio || !audio.duration || audio.paused) return;
+  if (!audio || audio.seeking || audio.ended || (listenSession && listenSession.reloading)) return;
+  if (audio.paused && !force) return;
   var song = currentCoverSong();
   if (!song) return;
   var key = queueItemKey(song);
+  if (audio.__mineradioQueueItemKey && audio.__mineradioQueueItemKey !== key) return;
   if (!listenSession || listenSession.key !== key) beginListenSession(song, activeRadioContext);
   if (!listenSession) return;
   tickListenSessionSnapshot(listenSession, force);
 }
-function finalizeListenSession(completed) {
+function listenSessionActualDurationMs(session) {
+  return audio && isFinite(audio.duration) && audio.duration > 0
+    ? Math.round(audio.duration * 1000)
+    : listenSnapshotDurationMs(session && session.song);
+}
+function listenSessionEffective(session, completed) {
+  // This is the local journal threshold. The platform checks actual listenMs separately.
+  if (isNeteaseListenSession(session)) return Math.round(session.listenMs) > 3000;
+  return !!(session && (completed || session.listenMs >= 45000 || session.maxProgress >= 0.5 || (!audio || !audio.duration ? session.listenMs >= 30000 : false)));
+}
+function flushListenSessionPlatformReport(completed) {
+  if (!listenSession || listenSession.platformReported) return;
+  // A pause is not the end of a NetEase play. Keep its id for the rest of the song.
+  if (isNeteaseListenSession(listenSession)) return;
+  var session = listenSession;
+  tickListenSessionSnapshot(session, true);
+  if (!listenSessionEffective(session, completed)) return;
+  session.platformReported = true;
+  var snap = session.song || {};
+  reportListenSession({
+    key: session.key,
+    name: snap.name || '未知歌曲',
+    artist: snap.artist || '',
+    listenMs: Math.round(session.listenMs),
+    completed: !!completed,
+    context: session.context || null,
+  }, session, listenSessionActualDurationMs(session));
+}
+function finalizeListenSession(completed, reason) {
   if (!listenSession) return;
   var session = listenSession;
   tickListenSessionSnapshot(session, true);
-  var actualDurationMs = audio && isFinite(audio.duration) && audio.duration > 0
-    ? Math.round(audio.duration * 1000)
-    : listenSnapshotDurationMs(session.song);
+  var actualDurationMs = listenSessionActualDurationMs(session);
   listenSession = null;
-  var effective = completed || session.listenMs >= 45000 || session.maxProgress >= 0.5 || (!audio || !audio.duration ? session.listenMs >= 30000 : false);
-  if (!effective) return;
+  if (!listenSessionEffective(session, completed)) return;
   var now = Date.now();
   var snap = session.song || {};
   var record = {
@@ -280,7 +449,11 @@ function finalizeListenSession(completed) {
   });
   recordListenRollupV2(record);
   saveListenStatsState();
-  reportListenSession(record, session, actualDurationMs);
+  if (!session.platformReported && !(reason === 'exit' && isNeteaseListenSession(session))) {
+    session.platformReported = true;
+    session.end = reason || 'ui';
+    reportListenSession(record, session, actualDurationMs);
+  }
   if (emptyHomeActive) renderHomeDiscover();
 }
 function mostPlayedSong() {
@@ -299,4 +472,10 @@ function homeListenSummary() {
   var topArtist = topListenArtist();
   var totalPlays = Object.keys(listenStatsState.songs || {}).reduce(function (sum, key) { return sum + ((listenStatsState.songs[key] && listenStatsState.songs[key].plays) || 0); }, 0);
   return { recent: recent, topSong: topSong, topArtist: topArtist, totalPlays: totalPlays };
+}
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('online', function () { flushPendingListenReports(); });
+  window.addEventListener('pagehide', function () { finalizeListenSession(false, 'exit'); });
+  window.addEventListener('beforeunload', function () { finalizeListenSession(false, 'exit'); });
+  setTimeout(function () { flushPendingListenReports(); }, 1500);
 }

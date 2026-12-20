@@ -191,6 +191,12 @@ function playbackTransitionHasAudibleNextDeck() {
 function bindPlaybackProgressEvents(audioEl) {
   if (!audioEl || audioEl._mineradioProgressBound) return;
   audioEl._mineradioProgressBound = true;
+  ['seeking', 'seeked'].forEach(function (name) {
+    audioEl.addEventListener(name, function () {
+      if (audioEl !== audio || Number(audioEl.__mineradioTrackSwitchToken) !== Number(trackSwitchToken)) return;
+      handleListenSeek(audioEl, name);
+    });
+  });
   ['loadedmetadata', 'durationchange', 'timeupdate', 'seeked', 'play', 'pause', 'emptied'].forEach(function (name) {
     audioEl.addEventListener(name, updatePlaybackProgressUi);
   });

@@ -530,8 +530,30 @@ function attachLyricTranslations(primaryLines, translationLines) {
     usedTranslations[trIndex] = true;
     return true;
   }
+  var exactMatchWindow = 0.16;
+  var exactCandidates = [];
   primary.forEach(function (line, lineIndex) {
     if (!line || line.fallback) return;
+    var lineT = Number(line.t) || 0;
+    for (var trIndex = 0; trIndex < translations.length; trIndex++) {
+      var tr = translations[trIndex];
+      if (!canUseTranslation(line, tr)) continue;
+      var delta = Math.abs((Number(tr.t) || 0) - lineT);
+      if (delta <= exactMatchWindow) {
+        exactCandidates.push({ lineIndex: lineIndex, trIndex: trIndex, delta: delta });
+      }
+    }
+  });
+  exactCandidates.sort(function (a, b) {
+    if (a.delta !== b.delta) return a.delta - b.delta;
+    return a.lineIndex - b.lineIndex;
+  });
+  exactCandidates.forEach(function (candidate) {
+    if (assignments[candidate.lineIndex] || usedTranslations[candidate.trIndex]) return;
+    assignTranslation(candidate.lineIndex, candidate.trIndex, candidate.delta, 'time');
+  });
+  primary.forEach(function (line, lineIndex) {
+    if (!line || line.fallback || assignments[lineIndex]) return;
     var bestIndex = -1;
     var bestDelta = Infinity;
     for (var trIndex = 0; trIndex < translations.length; trIndex++) {

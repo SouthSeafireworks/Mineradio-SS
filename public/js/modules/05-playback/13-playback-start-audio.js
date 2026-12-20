@@ -77,6 +77,10 @@ function restartSingleRepeatMedia(media, token, index, reason) {
     || audio !== media
   ) return false;
   try { media.loop = true; } catch (e) { }
+  // Some streams still fire ended instead of seeking back on a native loop.
+  if (typeof listenSession !== 'undefined' && listenSession && isNeteaseListenSession(listenSession)) {
+    finalizeListenSession(true, 'playend');
+  }
   setTimeout(function () {
     if (
       playMode !== 'single'
@@ -1012,7 +1016,9 @@ async function playQueueAt(idx, opts) {
   function markPlayPhase(name) { playPhase = name; }
   try {
     markPlayPhase('session-finalize');
-    safePlaybackStep('session-finalize', function () { finalizeListenSession(false); });
+    safePlaybackStep('session-finalize', function () {
+      prepareListenSessionSwitch(playQueue[idx], qualitySwitch || opts.resumeRecovery);
+    });
     homeForcedOpen = false;
     if (!opts.preserveHomeState) homeSuppressed = false;
     currentIdx = idx;

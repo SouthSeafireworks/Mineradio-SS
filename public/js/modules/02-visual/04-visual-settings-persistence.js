@@ -193,6 +193,7 @@ function readSavedLyricLayoutCriticalFallback(raw, err) {
     lyricMotionStyle: normalizeSavedLyricMotionStyle(raw.lyricMotionStyle || fxDefaults.lyricMotionStyle),
     lyricVerticalFloat: raw.lyricVerticalFloat !== false,
     lyricCustomLineCount: layoutInteger(raw.lyricCustomLineCount, fxDefaults.lyricCustomLineCount, 1, 10),
+    desktopLyricsTranslation: raw.desktopLyricsTranslation !== false,
     controlGlassChromaticOffset: layoutNumber(raw.controlGlassChromaticOffset, fxDefaults.controlGlassChromaticOffset, 30, 140)
   };
 }
@@ -327,6 +328,7 @@ function readSavedLyricLayout() {
       desktopLyricsClickThrough: desktopLyricsSchemaReady ? raw.desktopLyricsClickThrough === true : fxDefaults.desktopLyricsClickThrough,
       desktopLyricsCinema: desktopLyricsSchemaReady ? raw.desktopLyricsCinema !== false : fxDefaults.desktopLyricsCinema,
       desktopLyricsHighlight: desktopLyricsSchemaReady ? raw.desktopLyricsHighlight === true : fxDefaults.desktopLyricsHighlight,
+      desktopLyricsTranslation: desktopLyricsSchemaReady ? raw.desktopLyricsTranslation !== false : fxDefaults.desktopLyricsTranslation,
       desktopLyricsFps: desktopLyricsSchemaReady ? normalizeDesktopLyricsFps(raw.desktopLyricsFps) : fxDefaults.desktopLyricsFps,
       performanceBackground: normalizePerformanceBackgroundMode(raw.performanceBackground, raw.liveBackgroundKeep === true),
       performanceQuality: normalizePerformanceQuality(raw.performanceQuality),
@@ -557,6 +559,7 @@ function currentFxAutosaveTouchedKeys(reason, payload) {
     shelfAccentColor: ['shelfAccentColor'],
     desktopLyrics: ['desktopLyrics'],
     desktopLyricsClickThrough: ['desktopLyricsClickThrough'],
+    desktopLyricsTranslation: ['desktopLyricsTranslation'],
     desktopLyricsFps: ['desktopLyricsFps'],
     performanceBackground: ['performanceBackground', 'liveBackgroundKeep'],
     performanceQuality: ['performanceQuality'],
@@ -816,6 +819,7 @@ function saveLyricLayout(opts) {
       desktopLyricsClickThrough: fx.desktopLyricsClickThrough === true,
       desktopLyricsCinema: fx.desktopLyricsCinema !== false,
       desktopLyricsHighlight: fx.desktopLyricsHighlight === true,
+      desktopLyricsTranslation: fx.desktopLyricsTranslation !== false,
       desktopLyricsFps: normalizeDesktopLyricsFps(fx.desktopLyricsFps),
       performanceBackground: normalizePerformanceBackgroundMode(fx.performanceBackground, fx.liveBackgroundKeep === true),
       performanceQuality: normalizePerformanceQuality(fx.performanceQuality),

@@ -373,6 +373,8 @@ function updateFxInputs() {
   if (desktopLyricsCinemaToggle) desktopLyricsCinemaToggle.classList.toggle('on', fx.desktopLyricsCinema !== false);
   var desktopLyricsHighlightToggle = document.getElementById('t-desktopLyricsHighlight');
   if (desktopLyricsHighlightToggle) desktopLyricsHighlightToggle.classList.toggle('on', fx.desktopLyricsHighlight === true);
+  var desktopLyricsTranslationToggle = document.getElementById('t-desktopLyricsTranslation');
+  if (desktopLyricsTranslationToggle) desktopLyricsTranslationToggle.classList.toggle('on', fx.desktopLyricsTranslation !== false);
   updateDesktopLyricsFpsControls();
   updateWallpaperFpsControls();
   var wallpaperModeToggle = document.getElementById('t-wallpaperMode');

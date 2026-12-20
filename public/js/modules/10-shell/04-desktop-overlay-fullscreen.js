@@ -915,6 +915,15 @@ function currentDesktopSongMeta() {
 function normalizeDesktopLyricText(text) {
   return String(text || '').replace(/\s+/g, ' ').trim();
 }
+function desktopLyricTranslationText(line) {
+  if (!line) return '';
+  var raw = line.translation;
+  if (typeof normalizeLyricTranslationText === 'function') {
+    var normalized = normalizeLyricTranslationText(raw);
+    if (normalized) return normalizeDesktopLyricText(normalized);
+  }
+  return normalizeDesktopLyricText(raw);
+}
 function currentDesktopLyricSnapshot() {
   var rawT = audio && isFinite(audio.currentTime) ? Number(audio.currentTime) : 0;
   var t = typeof getAdjustedLyricPlaybackTime === 'function' ? getAdjustedLyricPlaybackTime(rawT) : rawT;
@@ -932,6 +941,7 @@ function currentDesktopLyricSnapshot() {
       var span = Math.max(0.75, nextT - curLine.t);
       return {
         text: normalizeDesktopLyricText(curLine.text || currentLyricFallbackText()),
+        translation: desktopLyricTranslationText(curLine),
         progress: getLyricLineProgress(curLine, nextLine, t),
         progressSpan: span
       };
@@ -942,6 +952,7 @@ function currentDesktopLyricSnapshot() {
       var introEnd = firstLine && firstLine.t > 0 ? firstLine.t : Math.min((audio && audio.duration) || 4.8, 4.8);
       return {
         text: introText,
+        translation: '',
         progress: getLyricLineProgress({ t: 0, text: introText, duration: Math.max(0.8, introEnd), charCount: Math.max(1, introText.length), fallback: true }, null, t),
         progressSpan: Math.max(0.8, introEnd)
       };
@@ -950,11 +961,12 @@ function currentDesktopLyricSnapshot() {
   if (stageLyrics && stageLyrics.currentText) {
     return {
       text: normalizeDesktopLyricText(stageLyrics.currentText),
+      translation: stageLyrics.current && stageLyrics.current.translation ? normalizeDesktopLyricText(stageLyrics.current.translation) : '',
       progress: stageLyrics.current && stageLyrics.current.userData ? clampRange(Number(stageLyrics.current.userData.lastLyricProgress) || 0, 0, 1) : 0,
       progressSpan: 4.8
     };
   }
-  return { text: normalizeDesktopLyricText(currentDesktopSongMeta().title || 'Mineradio'), progress: 0, progressSpan: 4.8 };
+  return { text: normalizeDesktopLyricText(currentDesktopSongMeta().title || 'Mineradio'), translation: '', progress: 0, progressSpan: 4.8 };
 }
 function desktopOverlayColorValue(value, fallback) {
   var raw = String(value || '').trim();
@@ -1046,9 +1058,20 @@ function desktopLyricsPayload(forceBeatMap, includeCustomFontData) {
   var meta = currentDesktopSongMeta();
   var lyric = currentDesktopLyricSnapshot();
   var beatPayload = desktopLyricsBeatMapPayload(!!forceBeatMap);
+  var translationMode = typeof normalizeLyricTranslationMode === 'function'
+    ? normalizeLyricTranslationMode(fx && fx.lyricTranslationMode)
+    : String(fx && fx.lyricTranslationMode || 'off');
+  var translationEnabled = fx && fx.desktopLyricsTranslation !== false && !isDevelopmentLockedFx('desktopLyricsTranslation');
+  var showTranslation = translationEnabled && translationMode !== 'off' && !!lyric.translation;
   var payload = {
     enabled: !!fx.desktopLyrics && !isDevelopmentLockedFx('desktopLyrics'),
     text: lyric.text,
+    translation: lyric.translation || '',
+    showTranslation: showTranslation,
+    translationMode: translationMode,
+    translationScale: clampRange(fx && fx.lyricTranslationScale == null ? fxDefaults.lyricTranslationScale : Number(fx.lyricTranslationScale), 0.46, 1.12),
+    translationOpacity: clampRange(fx && fx.lyricTranslationOpacity == null ? fxDefaults.lyricTranslationOpacity : Number(fx.lyricTranslationOpacity), 0.20, 1),
+    translationGap: clampRange(fx && fx.lyricTranslationGap == null ? fxDefaults.lyricTranslationGap : Number(fx.lyricTranslationGap), 0.28, 2.20),
     progress: lyric.progress,
     progressSpan: lyric.progressSpan,
     title: meta.title,
@@ -1372,7 +1395,7 @@ function pushDesktopLyricsState(force) {
   var colors = payload.colors || {};
   var motion = payload.motion || {};
   var payloadCustomFontId = payload.customFont ? payload.customFont.id : '';
-  var key = payload.enabled + '|' + payload.text + '|' + Math.round(payload.progress * 1000) + '|' + Math.round((payload.progressSpan || 0) * 100) + '|' + payload.playing + '|' + payload.size + '|' + payload.opacity + '|' + payload.y + '|' + payload.clickThrough + '|' + payload.cinema + '|' + payload.highlightFollow + '|' + payload.frameRate + '|' + payload.fontFamily + '|' + payloadCustomFontId + '|' + payload.fontWeight + '|' + payload.letterSpacing + '|' + payload.lineHeight + '|' + payload.lyricScale + '|' + payload.feather + '|' + payload.beatMapKey + '|' + colors.primary + '|' + colors.secondary + '|' + colors.highlight + '|' + colors.glow + '|' + motion.lyricGlow + '|' + motion.lyricGlowBeat + '|' + Math.round((motion.lyricGlowStrength || 0) * 100) + '|' + Math.round((motion.highBloom || 0) * 100) + '|' + Math.round((motion.beatGlow || 0) * 100) + '|' + Math.round((motion.beatPulse || 0) * 100) + '|' + Math.round((motion.bass || 0) * 100);
+  var key = payload.enabled + '|' + payload.text + '|' + (payload.translation || '') + '|' + payload.showTranslation + '|' + payload.translationMode + '|' + Math.round((payload.translationScale || 0) * 1000) + '|' + Math.round((payload.translationOpacity || 0) * 1000) + '|' + Math.round((payload.translationGap || 0) * 1000) + '|' + Math.round(payload.progress * 1000) + '|' + Math.round((payload.progressSpan || 0) * 100) + '|' + payload.playing + '|' + payload.size + '|' + payload.opacity + '|' + payload.y + '|' + payload.clickThrough + '|' + payload.cinema + '|' + payload.highlightFollow + '|' + payload.frameRate + '|' + payload.fontFamily + '|' + payloadCustomFontId + '|' + payload.fontWeight + '|' + payload.letterSpacing + '|' + payload.lineHeight + '|' + payload.lyricScale + '|' + payload.feather + '|' + payload.beatMapKey + '|' + colors.primary + '|' + colors.secondary + '|' + colors.highlight + '|' + colors.glow + '|' + motion.lyricGlow + '|' + motion.lyricGlowBeat + '|' + Math.round((motion.lyricGlowStrength || 0) * 100) + '|' + Math.round((motion.highBloom || 0) * 100) + '|' + Math.round((motion.beatGlow || 0) * 100) + '|' + Math.round((motion.beatPulse || 0) * 100) + '|' + Math.round((motion.bass || 0) * 100);
   if (!force && key === desktopOverlayPushState.lastLyricsKey && now - desktopOverlayPushState.lyricsAt < 900) return;
   desktopOverlayPushState.lyricsAt = now;
   desktopOverlayPushState.lastLyricsKey = key;

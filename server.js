@@ -33,7 +33,6 @@ const {
   playlist_subscribe,
   comment,
   comment_like,
-  scrobble,
   listen_data_total,
   playlist_tracks,
   playlist_track_add,
@@ -112,6 +111,7 @@ const {
 } = require('./qishui-api');
 const qishuiQrLogin = require('./qishui-qr-login');
 const { clearSpotifyToken } = require('./spotify-api');
+const { submitNeteaseListen } = require('./netease-listen-api');
 const {
   appendCuefieldFeedback,
   readCuefieldFeedbackStats,
@@ -4501,17 +4501,25 @@ function validateListenReport(body) {
   const sessionId = String(body.sessionId || '').trim().slice(0, 160);
   const listenMs = Math.max(0, Math.min(12 * 60 * 60 * 1000, Math.round(Number(body.listenMs) || 0)));
   const durationMs = Math.max(0, Math.min(12 * 60 * 60 * 1000, Math.round(Number(body.durationMs) || 0)));
-  const cappedListenMs = durationMs > 0 ? Math.min(listenMs, durationMs + 2500) : listenMs;
-  const requiredMs = durationMs > 0
+  const netease = provider === 'netease';
+  const action = body.action || 'play'; // Pending entries from older versions have no action.
+  const starting = netease && action === 'startplay';
+  const cappedListenMs = durationMs > 0 ? Math.min(listenMs, durationMs + (netease ? 0 : 2500)) : listenMs;
+  const requiredMs = netease ? (starting ? 0 : 3001) : Math.max(5000, durationMs > 0
     ? (durationMs <= 30000 ? durationMs * 0.8 : Math.min(30000, durationMs * 0.5))
-    : 30000;
+    : 30000);
   const eligible = !!(
     provider &&
     songId &&
     sessionId.length >= 8 &&
-    cappedListenMs >= Math.max(5000, requiredMs) &&
+    (starting || action === 'play') &&
+    (!netease || /^[1-9]\d{0,23}$/.test(songId)) &&
+    cappedListenMs >= requiredMs &&
     song.type !== 'local' &&
     song.type !== 'podcast' &&
+    song.sourceKey !== 'local' &&
+    song.sourceKey !== 'podcast' &&
+    song.source !== 'local' &&
     song.source !== 'podcast' &&
     !song.trial
   );
@@ -4520,13 +4528,18 @@ function validateListenReport(body) {
     song,
     songId,
     sessionId,
-    listenMs: cappedListenMs,
+    action,
+    end: body.end === 'playend' || body.end === 'interrupt' ? body.end : 'ui',
+    listenMs: starting ? 0 : cappedListenMs,
     durationMs,
+    completed: body.completed === true,
     requiredMs: Math.ceil(requiredMs),
     eligible,
     context: body.context && typeof body.context === 'object' ? body.context : {},
   };
 }
+
+const pendingNeteaseReports = new Map();
 
 async function handlePlatformListenReport(body) {
   const report = validateListenReport(body);
@@ -4534,10 +4547,12 @@ async function handlePlatformListenReport(body) {
     provider: report.provider || 'unknown',
     songId: report.songId,
     sessionId: report.sessionId,
+    action: report.action,
     listenMs: report.listenMs,
     durationMs: report.durationMs,
+    completed: report.completed,
     eligible: report.eligible,
-    localRecorded: true,
+    localRecorded: report.action === 'play',
     platformSubmitted: false,
     historySynced: false,
     accountDurationSync: 'unsupported',
@@ -4553,7 +4568,9 @@ async function handlePlatformListenReport(body) {
   let credential = '';
   if (report.provider === 'netease') credential = userCookie;
   else if (report.provider === 'qishui') credential = qishuiCookie;
-  const journalKey = listenSyncJournalKey(report.provider, credential, report.sessionId);
+  // Preserve old completion keys; a start must never suppress its matching duration.
+  const journalKey = listenSyncJournalKey(report.provider, credential, report.sessionId)
+    + (report.action === 'startplay' ? ':startplay' : '');
   const previous = listenSyncJournal.entries[journalKey];
   if (previous) {
     return Object.assign(base, previous, {
@@ -4564,34 +4581,32 @@ async function handlePlatformListenReport(body) {
   }
 
   if (report.provider === 'netease') {
-    const info = await getLoginInfo();
-    if (!info.loggedIn || !userCookie) {
-      return Object.assign(base, { accepted: true, reason: 'NETEASE_LOGIN_REQUIRED' });
+    if (pendingNeteaseReports.has(journalKey)) return pendingNeteaseReports.get(journalKey);
+    const submission = (async () => {
+      const info = await getLoginInfo();
+      if (!credential || !info.loggedIn || credential !== userCookie) {
+        return { ...base, accepted: true, reason: 'NETEASE_LOGIN_REQUIRED' };
+      }
+      const result = await submitNeteaseListen(report, credential);
+      if (result.code === 301 || result.code === 401 || result.error === 'NETEASE_LOGIN_REQUIRED') {
+        return { ...base, accepted: true, reason: 'NETEASE_LOGIN_REQUIRED' };
+      }
+      if (result.error || result.code !== 200) throw new Error(result.error || 'NETEASE_WEBLOG_FAILED');
+      const submitted = {
+        ...base, accepted: true, platformSubmitted: true, platformCode: result.code,
+        accountDurationSync: 'submitted_unverified',
+        reportedSeconds: result.seconds,
+      };
+      if (report.action === 'startplay') submitted.accountDurationSync = 'not_applicable';
+      rememberListenSyncSubmission(journalKey, submitted);
+      return submitted;
+    })();
+    pendingNeteaseReports.set(journalKey, submission);
+    try {
+      return await submission;
+    } finally {
+      pendingNeteaseReports.delete(journalKey);
     }
-    const rawSourceId = report.context.playlistId || report.context.id || report.context.sourceId || 0;
-    const sourceId = /^\d+$/.test(String(rawSourceId || '')) ? String(rawSourceId) : 0;
-    const result = await scrobble({
-      id: report.songId,
-      sourceid: sourceId,
-      time: Math.max(1, Math.floor(report.listenMs / 1000)),
-      cookie: userCookie,
-      timestamp: Date.now(),
-    });
-    const code = normalizeApiCode(result);
-    if (code !== 200) {
-      const err = new Error(normalizeApiMessage(result) || 'NETEASE_SCROBBLE_FAILED');
-      err.code = 'NETEASE_SCROBBLE_FAILED';
-      err.statusCode = code;
-      throw err;
-    }
-    const submitted = Object.assign(base, {
-      accepted: true,
-      platformSubmitted: true,
-      accountDurationSync: 'submitted_unverified',
-      platformCode: code,
-    });
-    rememberListenSyncSubmission(journalKey, submitted);
-    return submitted;
   }
 
   if (report.provider === 'qishui') {

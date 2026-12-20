@@ -1036,6 +1036,7 @@ function setLyricTranslationMode(mode) {
   updateLyricTranslationModeControls();
   refreshStageLyricDisplayMode();
   saveLyricLayout({ user: true, reason: 'lyricTranslationMode' });
+  pushDesktopLyricsState(true);
   showToast('双语翻译已切换');
 }
 function setLyricMotionStyle(style) {

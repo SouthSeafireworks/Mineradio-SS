@@ -49,6 +49,8 @@ backups/
 .env.*
 
 # Local development noise
+__pycache__/
+js_reverse_cache/
 .DS_Store
 Thumbs.db
 desktop.ini

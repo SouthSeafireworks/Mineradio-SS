@@ -571,7 +571,10 @@ async function togglePlay() {
       playing = false;
       setPlayIcon(false);
       hideLoading();
-      safePlaybackStep('listen-stats-pause', function () { updateListenStatsTick(true); });
+      safePlaybackStep('listen-stats-pause', function () {
+        updateListenStatsTick(true);
+        flushListenSessionPlatformReport(false);
+      });
       forcePlaybackControlsInteractive();
       safePlaybackStep('sync-pause-state', function () { syncPlaybackStateFromAudioEvent('manual-pause'); });
       safePlaybackStep('pause-controls-hide', function () { scheduleControlsHide(520); });
