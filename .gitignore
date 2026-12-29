@@ -71,6 +71,9 @@ tmp/
 verification/
 screenshots/
 
+# Local-only reporter docs
+ncbl-listen-reporter/README.md
+
 # Local analysis reports
 分析报告.md
 网易云桌面端NCBL上报实测报告-*.md
