@@ -30,6 +30,9 @@ var FX_CONSOLE_LAYOUT = [
       ] },
       { key: 'reset', title: '恢复与整理', hint: '恢复全部默认参数', items: [
         fxConsoleItem({ selector: '.fx-actions' }, '恢复默认', '重置 全部默认')
+      ] },
+      { key: 'listen', title: '听歌时长上报', hint: '平台上报的逻辑和选择', items: [
+        fxConsoleItem('netease-listen-card', '网易云音乐', '听歌时长上报 网页端上报 桌面端上报 weblog NCBL', false)
       ] }
     ]
   },
@@ -282,7 +285,7 @@ var FX_CONSOLE_LAYOUT = [
         fxConsoleItem('t-memoryAutoTrimApp', '自动压缩播放器', '内存 压缩 Electron'),
         fxConsoleItem('t-memoryAutoTrimOnBackground', '后台触发压缩', '最小化内存'),
         fxConsoleItem('t-memoryAutoSystemTrim', '系统级定时释放', 'Mem Reduct 自动'),
-        fxConsoleItem('t-memorySystemAutoElevate', '需要时请求管理员', 'UAC 提权'),
+        fxConsoleItem('t-memorySystemAutoElevate', '允许手动提权释放', 'UAC 提权 管理员'),
         fxConsoleItem('memory-mask-seg', '系统释放范围', '工作集 修改页 待机页'),
         fxConsoleItem('fx-memory-interval', '定时释放', '分钟 间隔'),
         fxConsoleItem('fx-memory-threshold', '占用阈值', '内存百分比'),

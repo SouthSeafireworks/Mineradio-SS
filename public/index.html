@@ -1047,7 +1047,7 @@
             <div class="fx-toggle" id="t-memoryAutoSystemTrim" onclick="toggleFx('memoryAutoSystemTrim')"
               title="按阈值和间隔启用系统级 Mem Reduct；默认不自动弹管理员权限"><span>系统级定时释放</span><span class="dot"></span></div>
             <div class="fx-toggle" id="t-memorySystemAutoElevate" onclick="toggleFx('memorySystemAutoElevate')"
-              title="完整释放工作集/修改页/待机页可能需要 UAC；关闭时只尝试当前权限可完成的部分"><span>需要时请求管理员</span><span class="dot"></span></div>
+              title="仅手动点击提权释放时请求管理员权限"><span>允许手动提权释放</span><span class="dot"></span></div>
           </div>
           <div class="fx-seg memory-mask-seg" id="memory-mask-seg" title="Mem Reduct 系统释放范围">
             <button data-memory-mask="workingSet" class="active">工作集</button>
@@ -1105,6 +1105,15 @@
       <div class="fx-actions">
         <button class="fx-mini-btn" onclick="resetFx()">恢复默认</button>
       </div>
+      <section id="netease-listen-card" class="fx-listen-card" aria-labelledby="netease-listen-title">
+        <strong id="netease-listen-title">网易云音乐</strong>
+        <div class="fx-seg" role="radiogroup" aria-labelledby="netease-listen-title" aria-describedby="netease-listen-note">
+          <label><input type="radio" name="netease-listen-mode" value="weblog" checked>网页端上报</label>
+          <label><input type="radio" name="netease-listen-mode" value="ncbl">桌面端上报</label>
+        </div>
+        <small id="netease-listen-note">切换后从下一首生效，每次播放只使用一种方式。</small>
+        <small id="netease-listen-status" role="status"></small>
+      </section>
     </div>
 
     <!-- 歌单/队列面板 (左侧贴边自动显示, 无关闭按钮) -->
@@ -1409,6 +1418,9 @@
               </div>
             </div>
           </div>
+          <button id="desktop-lyrics-toggle-btn" class="ctrl-btn" type="button"
+            onclick="toggleFx('desktopLyrics')" title="开启桌面歌词" aria-label="桌面歌词" aria-pressed="false"><span
+              class="lyrics-word-icon">桌</span></button>
           <div id="volume-control" class="volume-control">
             <button id="volume-btn" class="ctrl-btn" onclick="toggleVolumePanel(event)" title="音量 / 静音"><svg
                 id="volume-icon" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"
@@ -1826,11 +1838,11 @@
             <div>
               <div class="update-kicker">MINERADIO</div>
               <div id="update-modal-title" class="update-title">New release</div>
-              <div id="update-modal-version" class="update-version">v2.2.0</div>
+              <div id="update-modal-version" class="update-version">v2.2.1</div>
             </div>
           </div>
           <div class="update-hero">
-            <div id="update-hero-main" class="update-hero-main">请以本次发布公告中的最新网盘链接为准。</div>
+            <div id="update-hero-main" class="update-hero-main">请在 Mineradio-SS 的 GitHub 发布页面查看更新内容。</div>
             <div id="update-hero-sub" class="update-hero-sub"></div>
           </div>
           <div id="update-list" class="update-list"></div>

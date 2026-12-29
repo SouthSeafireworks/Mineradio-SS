@@ -89,17 +89,9 @@ const NATIVE_TYPE_BLOCK = [
   '    try { Marshal.StructureToPtr(f, p, false); return NtSetSystemInformation(SystemFileCacheInformationEx, p, size); }',
   '    finally { Marshal.FreeHGlobal(p); }',
   '  }',
-  '  public static ulong GetAvailPhys() {',
-  '    MEMORYSTATUSEX s = new MEMORYSTATUSEX(); s.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));',
-  '    GlobalMemoryStatusEx(ref s); return s.ullAvailPhys;',
-  '  }',
   '  public static uint GetMemoryLoad() {',
   '    MEMORYSTATUSEX s = new MEMORYSTATUSEX(); s.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));',
   '    GlobalMemoryStatusEx(ref s); return s.dwMemoryLoad;',
-  '  }',
-  '  public static ulong GetTotalPhys() {',
-  '    MEMORYSTATUSEX s = new MEMORYSTATUSEX(); s.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));',
-  '    GlobalMemoryStatusEx(ref s); return s.ullTotalPhys;',
   '  }',
   '  public static ulong GetUsedPhys() {',
   '    MEMORYSTATUSEX s = new MEMORYSTATUSEX(); s.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));',
@@ -119,7 +111,6 @@ const NATIVE_TYPE_BLOCK = [
   '\'@',
 ].join('\r\n');
 
-let extendedCache = { at: 0, data: null };
 let nativeTempPath = '';
 
 function defaultNativeTempPath() {
@@ -194,7 +185,7 @@ function escapePowerShellLiteral(value) {
 
 function runPowerShellFile(scriptPath, timeoutMs) {
   return new Promise((resolve, reject) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
+    execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
       windowsHide: true,
       timeout: timeoutMs || 60000,
       maxBuffer: 4 * 1024 * 1024,
@@ -356,7 +347,7 @@ function purgeSystemMemory(mask, options) {
 
 function purgeSystemMemoryElevated(mask, options) {
   options = options || {};
-  if (!SYSTEM_PURGE_AVAILABLE || (!SYSTEM_PURGE_ENABLED && options.manual !== true)) {
+  if (!SYSTEM_PURGE_AVAILABLE || options.manual !== true) {
     return Promise.resolve({
       ok: false,
       disabled: true,
@@ -376,7 +367,7 @@ function purgeSystemMemoryElevated(mask, options) {
     '$ErrorActionPreference = "Stop"',
     "$scriptPath = '" + escapePowerShellLiteral(scriptPath) + "'",
     "$resultPath = '" + escapePowerShellLiteral(resultPath) + "'",
-    'Start-Process -FilePath powershell.exe -Verb RunAs -Wait -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-File",$scriptPath) | Out-Null',
+    'Start-Process -FilePath powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList @("-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",(\'"\' + $scriptPath + \'"\')) | Out-Null',
     'if (Test-Path -LiteralPath $resultPath) { @{ ok=$true } | ConvertTo-Json -Compress } else { @{ ok=$false; needAdmin=$true; message="User cancelled or denied administrator permission." } | ConvertTo-Json -Compress }',
   ]);
   return runPowerShellFile(launcherPath, 120000).then((launcherResult) => {
@@ -396,52 +387,11 @@ function purgeSystemMemoryElevated(mask, options) {
 async function purgeSystemMemorySmart(mask, options) {
   options = options || {};
   if (!SYSTEM_PURGE_AVAILABLE) return purgeSystemMemory(mask, options);
-  if (!SYSTEM_PURGE_ENABLED && options.manual !== true) return purgeSystemMemory(mask, options);
-  const autoElevate = options.autoElevate === true;
-  const elevated = await isProcessElevated();
-  if (autoElevate && !elevated) return purgeSystemMemoryElevated(mask, options);
+  // A background timer must never launch a second, elevated console or a UAC prompt.
+  if (options.manual === true && options.autoElevate === true && !await isProcessElevated()) {
+    return purgeSystemMemoryElevated(mask, options);
+  }
   return purgeSystemMemory(mask, options);
-}
-
-function queryExtendedMemoryStats() {
-  if (!isWin) return Promise.resolve(null);
-  const now = Date.now();
-  if (extendedCache.data && now - extendedCache.at < 8000) return Promise.resolve(extendedCache.data);
-  const scriptPath = writeTempScript('mem-stats', [
-    NATIVE_TYPE_BLOCK,
-    '$total = [MineradioMemNative]::GetTotalPhys()',
-    '$avail = [MineradioMemNative]::GetAvailPhys()',
-    '$load = [MineradioMemNative]::GetMemoryLoad()',
-    '$used = if ($total -gt $avail) { $total - $avail } else { 0 }',
-    '@{ totalBytes=$total; freeBytes=$avail; usedBytes=$used; loadPercent=$load } | ConvertTo-Json -Compress',
-  ]);
-  return runPowerShellFile(scriptPath, 15000).then((data) => {
-    if (!data) return null;
-    const total = Number(data.totalBytes || 0);
-    const free = Number(data.freeBytes || 0);
-    const used = Number(data.usedBytes || 0);
-    const snap = {
-      totalMB: Math.round(total / 1048576),
-      freeMB: Math.round(free / 1048576),
-      usedMB: Math.round(used / 1048576),
-      usedPercent: Number(data.loadPercent || 0) || (total > 0 ? Math.round(used * 100 / total) : 0),
-      source: 'GlobalMemoryStatusEx',
-    };
-    extendedCache = { at: now, data: snap };
-    return snap;
-  }).catch(() => null).finally(() => safeUnlink(scriptPath));
-}
-
-async function getMemorySnapshotExtended() {
-  const base = getMemorySnapshot();
-  if (!isWin || !SYSTEM_PURGE_AVAILABLE) return base;
-  const ext = await queryExtendedMemoryStats();
-  if (!ext || !ext.totalMB) return base;
-  return Object.assign({}, base, ext, {
-    totalBytes: ext.totalMB * 1048576,
-    freeBytes: ext.freeMB * 1048576,
-    usedBytes: ext.usedMB * 1048576,
-  });
 }
 
 function trimAppWorkingSets(pids) {
@@ -483,7 +433,6 @@ module.exports = {
   SYSTEM_PURGE_ENABLED,
   setNativeTempPath,
   getMemorySnapshot,
-  getMemorySnapshotExtended,
   normalizeMask,
   maskNeedsAdmin,
   probeProcessElevation,

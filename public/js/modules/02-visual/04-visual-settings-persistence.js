@@ -193,6 +193,7 @@ function readSavedLyricLayoutCriticalFallback(raw, err) {
     lyricMotionStyle: normalizeSavedLyricMotionStyle(raw.lyricMotionStyle || fxDefaults.lyricMotionStyle),
     lyricVerticalFloat: raw.lyricVerticalFloat !== false,
     lyricCustomLineCount: layoutInteger(raw.lyricCustomLineCount, fxDefaults.lyricCustomLineCount, 1, 10),
+    desktopLyrics: raw.desktopLyrics === true,
     desktopLyricsTranslation: raw.desktopLyricsTranslation !== false,
     controlGlassChromaticOffset: layoutNumber(raw.controlGlassChromaticOffset, fxDefaults.controlGlassChromaticOffset, 30, 140)
   };
@@ -654,6 +655,7 @@ function saveCurrentFxAutosavePatch(patch, opts) {
 function currentFxAutosaveCriticalPatch() {
   if (!fx) return {};
   return {
+    desktopLyrics: !!fx.desktopLyrics,
     lyricColorMode: fx.lyricColorMode === 'custom' ? 'custom' : 'auto',
     lyricColor: normalizeHexColor(fx.lyricColor || '#a9b8c8'),
     lyricHighlightMode: fx.lyricHighlightMode === 'custom' ? 'custom' : 'auto',

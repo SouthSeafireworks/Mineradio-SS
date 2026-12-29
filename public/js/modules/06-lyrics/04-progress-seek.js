@@ -213,6 +213,10 @@ function bindPlaybackProgressEvents(audioEl) {
         && !playbackMediaMatchesCurrentQueueItem(audioEl)
       ) return;
       if (name === 'ended' && audioEl === audio && playbackTransitionHasAudibleNextDeck()) return;
+      if (name === 'pause' && audioEl.paused && !audioEl.ended && !audioEl.seeking &&
+          typeof listenSession !== 'undefined' && listenSession && listenSession.mode === 'ncbl' && !listenSession.reloading) {
+        flushListenSessionPlatformReport(false);
+      }
       syncPlaybackStateFromAudioEvent(name);
       saveLastPlaybackSnapshot(name === 'pause' || name === 'ended', name);
     });

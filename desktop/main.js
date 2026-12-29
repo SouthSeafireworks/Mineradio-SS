@@ -153,7 +153,7 @@ const loginEasterEggGate = new LoginEasterEggGate({
   credentialRoots: () => [
     chromiumSessionDataPath(cacheSettings || INITIAL_CACHE_SETTINGS),
     (() => { try { return app.getPath('sessionData'); } catch (_) { return ''; } })(),
-    path.join(__dirname, '..'),
+    ...(STARTUP_QA_USER_DATA_PATH ? [] : [path.join(__dirname, '..')]),
   ],
 });
 const NATIVE_HELPER_TEMP_PATH = INITIAL_CACHE_SETTINGS.nativePath;
@@ -1431,6 +1431,7 @@ function syncWallpaperEngineWithFullDesktopMode(win, reason = 'desktop-state') {
 }
 
 async function enableFullDesktopMode(win, options = {}) {
+  hookExplorerRestartForFullDesktop(win);
   const enableOperation = ++fullDesktopEnableOperation;
   fullDesktopEnablePending = true;
   registerFullDesktopEscapeShortcut();
@@ -2010,7 +2011,7 @@ function normalizeMemoryAutoState(payload = {}) {
     mask: systemMemory.normalizeMask(payload.mask != null ? payload.mask : memoryAutoState.mask),
     intervalMin: Math.max(5, Math.min(180, Math.round(Number(payload.intervalMin != null ? payload.intervalMin : memoryAutoState.intervalMin) || 30))),
     thresholdPercent: Math.max(0, Math.min(100, Math.round(Number(payload.thresholdPercent != null ? payload.thresholdPercent : memoryAutoState.thresholdPercent) || 0))),
-    autoElevate: payload.autoElevate === true,
+    autoElevate: false,
     lastRunAt: memoryAutoState.lastRunAt || 0,
     lastReason: memoryAutoState.lastReason || '',
     lastResult: memoryAutoState.lastResult || null,
@@ -2035,13 +2036,16 @@ function syncMemoryAutoTimer() {
 
 async function runMemoryAutoTick(reason = 'auto') {
   if (!memoryAutoState.enabled) return { ok: false, skipped: true, reason: 'disabled', state: memoryAutoState };
+  if (!startupCompleted || appQuitting || !mainWindow || mainWindow.isDestroyed() || fullDesktopModeHostVisibilityTransitionDepth > 0) {
+    return { ok: true, skipped: true, reason: 'window-transition', state: memoryAutoState };
+  }
   if (isMainWindowForegroundVisible()) {
     memoryAutoState.lastRunAt = Date.now();
     memoryAutoState.lastReason = reason + ':foreground-visible';
     memoryAutoState.lastResult = { ok: true, skipped: true, reason: 'foreground-visible' };
     return { ok: true, skipped: true, reason: 'foreground-visible', state: memoryAutoState };
   }
-  const snapshot = await systemMemory.getMemorySnapshotExtended();
+  const snapshot = systemMemory.getMemorySnapshot();
   const threshold = Number(memoryAutoState.thresholdPercent) || 0;
   if (threshold > 0 && snapshot && snapshot.usedPercent < threshold) {
     memoryAutoState.lastRunAt = Date.now();
@@ -2052,12 +2056,10 @@ async function runMemoryAutoTick(reason = 'auto') {
   memoryAutoState.lastRunAt = Date.now();
   memoryAutoState.lastReason = reason;
   try {
-    const result = await systemMemory.purgeSystemMemorySmart(memoryAutoState.mask, {
-      autoElevate: memoryAutoState.autoElevate === true,
-    });
+    const result = await systemMemory.purgeSystemMemory(memoryAutoState.mask);
     memoryAutoState.lastResult = result;
     memoryAutoState.lastError = '';
-    return { ok: true, result, snapshot: await systemMemory.getMemorySnapshotExtended(), state: memoryAutoState };
+    return { ok: true, result, snapshot: systemMemory.getMemorySnapshot(), state: memoryAutoState };
   } catch (e) {
     memoryAutoState.lastError = e.message || 'MEMORY_AUTO_FAILED';
     memoryAutoState.lastResult = { ok: false, error: memoryAutoState.lastError };
@@ -2089,6 +2091,7 @@ function isZoomShortcutInput(input) {
 
 function focusMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
+  clearMainWindowMinimizeIntent(mainWindow);
   mainWindow.__mineradioIntentionalHide = false;
   markMainWindowExpectedVisible(mainWindow, true, 'focus-main-window');
   const desktopMode = fullDesktopModeRuntime.getStatus('focus-main-window');
@@ -3646,8 +3649,10 @@ public class MineradioMousePoll {
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
 }
 "@
+$owner = Get-Process -Id ${process.pid}
+if (!$owner) { exit }
 $prev = $false
-while ($true) {
+while (!$owner.HasExited) {
   $down = (([MineradioMousePoll]::GetAsyncKeyState(4) -band 0x8000) -ne 0)
   if ($down -and -not $prev) {
     [Console]::Out.WriteLine("MMB")
@@ -3658,11 +3663,14 @@ while ($true) {
 }
 `;
   try {
-    desktopLyricsMousePoller = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+    const poller = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script], {
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env: { ...process.env, TEMP: NATIVE_HELPER_TEMP_PATH, TMP: NATIVE_HELPER_TEMP_PATH },
     });
-    desktopLyricsMousePoller.stdout.on('data', (chunk) => {
+    desktopLyricsMousePoller = poller;
+    poller.stdout.on('data', (chunk) => {
+      if (desktopLyricsMousePoller !== poller) return;
       desktopLyricsMousePollerBuffer += chunk.toString('utf8');
       const lines = desktopLyricsMousePollerBuffer.split(/\r?\n/);
       desktopLyricsMousePollerBuffer = lines.pop() || '';
@@ -3670,14 +3678,13 @@ while ($true) {
         if (line.trim() === 'MMB') handleDesktopLyricsGlobalMiddleClick();
       });
     });
-    desktopLyricsMousePoller.on('exit', () => {
+    const clearPoller = () => {
+      if (desktopLyricsMousePoller !== poller) return;
       desktopLyricsMousePoller = null;
       desktopLyricsMousePollerBuffer = '';
-    });
-    desktopLyricsMousePoller.on('error', () => {
-      desktopLyricsMousePoller = null;
-      desktopLyricsMousePollerBuffer = '';
-    });
+    };
+    poller.once('exit', clearPoller);
+    poller.once('error', clearPoller);
   } catch (e) {
     desktopLyricsMousePoller = null;
     desktopLyricsMousePollerBuffer = '';
@@ -3772,19 +3779,26 @@ function createDesktopLyricsWindow(payload = {}) {
   startDesktopLyricsMousePoller();
   applyDesktopLyricsMouseBehavior();
   positionDesktopLyricsWindow(desktopLyricsState, { force: yChanged || !desktopLyricsUserBounds });
-  desktopLyricsWindow.once('ready-to-show', () => {
-    if (!desktopLyricsWindow || desktopLyricsWindow.isDestroyed()) return;
-    desktopLyricsWindow.showInactive();
+  const overlay = desktopLyricsWindow;
+  const reveal = () => {
+    if (overlay !== desktopLyricsWindow || overlay.isDestroyed() || appQuitting || !desktopLyricsState.enabled) return;
     sendDesktopLyricsState();
-  });
-  desktopLyricsWindow.webContents.once('did-finish-load', sendDesktopLyricsState);
-  desktopLyricsWindow.on('closed', () => {
+    if (!overlay.isVisible()) overlay.showInactive();
+  };
+  // A transparent window restored at startup can finish loading without
+  // painting the first frame needed for ready-to-show.
+  overlay.once('ready-to-show', reveal);
+  overlay.webContents.once('did-finish-load', reveal);
+  overlay.on('closed', () => {
+    // An earlier window may finish closing after the user has re-enabled lyrics.
+    if (overlay !== desktopLyricsWindow) return;
+    stopDesktopLyricsMousePoller();
     desktopLyricsWindow = null;
     desktopLyricsMouseIgnored = null;
   });
-  desktopLyricsWindow.on('moved', rememberDesktopLyricsBounds);
-  desktopLyricsWindow.loadURL(overlayUrl('desktop-lyrics.html')).catch((e) => console.warn('Desktop lyrics load failed:', e.message));
-  return desktopLyricsWindow;
+  overlay.on('moved', rememberDesktopLyricsBounds);
+  overlay.loadURL(overlayUrl('desktop-lyrics.html')).catch((e) => console.warn('Desktop lyrics load failed:', e.message));
+  return overlay;
 }
 
 function closeDesktopLyricsWindow() {
@@ -3798,7 +3812,6 @@ function closeDesktopLyricsWindow() {
     desktopLyricsWindow.close();
   }
   desktopLyricsWindow = null;
-  broadcastDesktopLyricsEnabledState(false);
 }
 
 function nativeWindowHandleDecimal(win) {
@@ -3822,7 +3835,7 @@ public static class MineradioShellMessage {
 "@
 [MineradioShellMessage]::RegisterWindowMessage("TaskbarCreated")
 `;
-  execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+  execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script], {
     windowsHide: true,
     timeout: 5000,
     env: { ...process.env, TEMP: NATIVE_HELPER_TEMP_PATH, TMP: NATIVE_HELPER_TEMP_PATH },
@@ -3877,13 +3890,30 @@ function clearMainWindowMinimizeIntent(win) {
   win.__mineradioIntentionalMinimizeReason = '';
 }
 
+function nativeMinimizeHasInput(win, lParam) {
+  // SC_MINIMIZE also comes from software. An explicit title-bar activation is
+  // already armed; do not replace it with the OS message generated by minimize().
+  if (win.__mineradioMinimizeIntentReason === 'renderer-window-control' && win.__mineradioMinimizeIntentUntil >= Date.now()) return false;
+  if (windowMessageUnsignedValue(lParam)) return true;
+  try {
+    if (powerMonitor.getSystemIdleTime() >= 2) return false;
+    // An unlocated command during launch isn't a taskbar click unless the
+    // pointer is actually outside the monitor's work area.
+    if (!startupCompleted || Date.now() - startupState.readyAt < 2000) {
+      const point = screen.getCursorScreenPoint();
+      return !pointInBounds(point, screen.getDisplayNearestPoint(point).workArea);
+    }
+  } catch (_) { /* Preserve native controls if input state is unavailable. */ }
+  return true;
+}
+
 function hookMainWindowMinimizeIntent(win) {
   if (process.platform !== 'win32' || !win || win.isDestroyed() || typeof win.hookWindowMessage !== 'function') return;
   if (win.__mineradioSystemCommandIntentHooked) return;
   try {
-    win.hookWindowMessage(WINDOWS_WM_SYSCOMMAND, (wParam) => {
+    win.hookWindowMessage(WINDOWS_WM_SYSCOMMAND, (wParam, lParam) => {
       const command = windowMessageUnsignedValue(wParam) & 0xFFF0;
-      if (command === WINDOWS_SC_MINIMIZE) armMainWindowMinimizeIntent(win, 'native-system-command');
+      if (command === WINDOWS_SC_MINIMIZE && nativeMinimizeHasInput(win, lParam)) armMainWindowMinimizeIntent(win, 'native-system-command');
     });
     win.__mineradioSystemCommandIntentHooked = true;
   } catch (error) {
@@ -4063,13 +4093,15 @@ ipcMain.handle('mineradio-get-gpu-diagnostics', () => {
 
 ipcMain.handle('mineradio-memory-get-snapshot', async () => {
   try {
+    // Node already reads physical memory through Windows. No helper is needed for the UI.
+    const snapshot = systemMemory.getMemorySnapshot();
     return {
       ok: true,
-      snapshot: await systemMemory.getMemorySnapshotExtended(),
+      snapshot,
       elevated: false,
       systemPurgeAvailable: systemMemory.SYSTEM_PURGE_AVAILABLE === true,
       systemPurgeEnabled: systemMemory.SYSTEM_PURGE_ENABLED === true,
-      appMetrics: systemMemory.getMemorySnapshot().process,
+      appMetrics: snapshot.process,
       auto: memoryAutoState,
       lastTrimAt: lastAppMemoryTrimAt,
       lastTrimReason: lastAppMemoryTrimReason,
@@ -4116,7 +4148,7 @@ ipcMain.handle('mineradio-memory-purge-system', async (_event, payload = {}) => 
     return {
       ok: true,
       result,
-      snapshot: await systemMemory.getMemorySnapshotExtended(),
+      snapshot: systemMemory.getMemorySnapshot(),
       elevated: elevatedBefore || await systemMemory.isProcessElevated(),
       systemPurgeAvailable: systemMemory.SYSTEM_PURGE_AVAILABLE === true,
       systemPurgeEnabled: systemMemory.SYSTEM_PURGE_ENABLED === true,
@@ -4888,13 +4920,18 @@ ipcMain.handle('mineradio-restart-app', async () => {
   }
 });
 
-ipcMain.handle('mineradio-desktop-lyrics-set-enabled', async (_event, enabled, payload) => {
+ipcMain.handle('mineradio-desktop-lyrics-set-enabled', async (event, enabled, payload) => {
   try {
+    if (appQuitting) return { ok: false };
+    const fromOverlay = desktopLyricsWindow && event.sender === desktopLyricsWindow.webContents;
+    if (!fromOverlay && event.sender !== mainWindow?.webContents) return { ok: false };
     if (enabled) {
       createDesktopLyricsWindow(payload || {});
-      broadcastDesktopLyricsEnabledState(true);
     } else {
       closeDesktopLyricsWindow();
+      // Only a click on the overlay itself changes the main renderer's preference.
+      // Shutdown and renderer-initiated changes must not echo a stale value back.
+      if (fromOverlay) broadcastDesktopLyricsEnabledState(false);
     }
     return { ok: true };
   } catch (e) {
@@ -4904,15 +4941,9 @@ ipcMain.handle('mineradio-desktop-lyrics-set-enabled', async (_event, enabled, p
 
 ipcMain.handle('mineradio-desktop-lyrics-update', async (_event, payload) => {
   try {
-    const nextState = { ...desktopLyricsState, ...(payload || {}) };
-    if (nextState.enabled) {
-      createDesktopLyricsWindow(payload || {});
-    } else if (desktopLyricsWindow && !desktopLyricsWindow.isDestroyed()) {
-      desktopLyricsState = nextState;
-      sendDesktopLyricsState();
-    } else {
-      desktopLyricsState = nextState;
-    }
+    // A frame already in the IPC queue cannot reopen a closed overlay.
+    if (appQuitting || !desktopLyricsState.enabled || !payload?.enabled) return { ok: true };
+    createDesktopLyricsWindow(payload);
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e.message || 'DESKTOP_LYRICS_UPDATE_FAILED' };
@@ -5243,7 +5274,7 @@ async function ensureLocalServerStarted() {
     mainServerPort = port;
     configureLocalAppPermissions();
     configureLocalServerEnvironment(port);
-    migrateLegacyAuthStorage();
+    if (!STARTUP_QA_USER_DATA_PATH) migrateLegacyAuthStorage();
     await initializeLoginEasterEggGate();
 
     const serverModulePath = path.join(__dirname, '..', 'server.js');
@@ -5267,11 +5298,11 @@ async function ensureLocalServerStarted() {
 }
 
 function showMainWindowSafely(win, reason) {
-  if (!win || win.isDestroyed()) return false;
+  if (!win || win.isDestroyed() || appQuitting) return false;
   // A renderer may be reloaded while the user intentionally keeps Mineradio
   // in the tray. Runtime recovery must never turn that reload into a surprise
   // foreground window.
-  if (startupCompleted && win.__mineradioIntentionalHide === true) return false;
+  if (win.__mineradioIntentionalHide === true || (win.__mineradioIntentionalMinimize && win.isMinimized())) return false;
   markMainWindowExpectedVisible(win, true, reason || 'show-safe');
   if (win.__mineradioStartupShowTimer) {
     clearTimeout(win.__mineradioStartupShowTimer);
@@ -5470,7 +5501,15 @@ function createTrustedMainDocumentReadySignal(win, expectedUrl) {
 function recoverMainWindowAfterRendererGone(win, details = {}, cleanupPromise = null) {
   if (!win || win.isDestroyed() || win !== mainWindow || appQuitting) return Promise.resolve(false);
   if (String(details.reason || '') === 'clean-exit') return Promise.resolve(false);
-  if (mainWindowRendererRecoveryPromise) return mainWindowRendererRecoveryPromise;
+  if (mainWindowRendererRecoveryPromise) {
+    // A replacement renderer may also exit before the first reload settles.
+    return mainWindowRendererRecoveryPromise.then(() => {
+      if (!win.isDestroyed() && win.webContents.isCrashed()) {
+        return recoverMainWindowAfterRendererGone(win, details, cleanupPromise);
+      }
+      return false;
+    });
+  }
   const attempt = reserveMainWindowRendererRecoveryAttempt();
   if (!attempt) {
     const error = new Error('renderer recovery limit reached');
@@ -5489,13 +5528,15 @@ function recoverMainWindowAfterRendererGone(win, details = {}, cleanupPromise = 
     if (appQuitting || win.isDestroyed() || win !== mainWindow) return false;
     await ensureLocalServerStarted();
     await loadMainWindowWithRetry(win);
+    if (appQuitting || win.isDestroyed() || win !== mainWindow) return false;
     if (keepFullscreen && !win.isFullScreen()) {
       windowFullscreenActive = true;
       setMainWindowFullscreenResizeGuard(win, true);
       win.setFullScreen(true);
     }
-    win.__mineradioIntentionalHide = keepIntentionallyHidden;
-    if (!keepIntentionallyHidden) showMainWindowSafely(win, `renderer-recovered-${attempt}`);
+    // A tray click or close during reload takes priority over the snapshot.
+    if (win.__mineradioIntentionalHide == null) win.__mineradioIntentionalHide = keepIntentionallyHidden;
+    if (!win.__mineradioIntentionalHide) showMainWindowSafely(win, `renderer-recovered-${attempt}`);
     else sendWindowState(win);
     writeStartupState('renderer-recovered', {
       rendererRecoveredAt: Date.now(),
@@ -5507,9 +5548,7 @@ function recoverMainWindowAfterRendererGone(win, details = {}, cleanupPromise = 
     const log = writeStartupErrorLog('Runtime renderer recovery', 'MR-RUNTIME-RENDERER-LOAD', error);
     console.error('[WindowRecovery] renderer reload failed:', error && error.message || error);
     if (!appQuitting && !win.isDestroyed()) {
-      if (!keepIntentionallyHidden) {
-        try { win.show(); } catch (_) { }
-      }
+      if (!win.__mineradioIntentionalHide && !win.__mineradioIntentionalMinimize) showMainWindowSafely(win, 'renderer-retry');
       if (attempt >= RENDERER_RECOVERY_MAX_ATTEMPTS) {
         dialog.showErrorBox('Mineradio 显示恢复失败', `前台界面无法重新加载。\n日志：${log.file}`);
       }
@@ -5550,6 +5589,7 @@ async function loadMainWindowWithRetry(win) {
           try { win.webContents.stop(); } catch (_) {}
         },
       );
+      if (win.webContents.isCrashed?.()) throw new Error('Renderer exited during navigation');
       writeStartupState('navigation-ready', {
         navigationAttempt: attempt,
         navigationReadyAt: Date.now(),
@@ -5620,7 +5660,6 @@ async function createWindowOnce() {
     },
   });
   mainWindow = win;
-  hookExplorerRestartForFullDesktop(win);
   hookMainWindowMinimizeIntent(win);
   writeStartupState('window-created', { windowCreatedAt: Date.now() });
 
@@ -5670,7 +5709,7 @@ async function createWindowOnce() {
       startupCompleted ? 'MR-RUNTIME-RENDERER-GONE' : 'MR-BOOT-GPU',
       error
     );
-    if (startupCompleted && String(details && details.reason || '') !== 'clean-exit') {
+    if (startupCompleted && !appQuitting && !mainWindowCloseFlushArmed && String(details && details.reason || '') !== 'clean-exit') {
       setTimeout(() => recoverMainWindowAfterRendererGone(win, details, cleanupPromise), 0);
     }
   });
@@ -5789,11 +5828,13 @@ async function createWindowOnce() {
       event.preventDefault();
       win.__mineradioDesktopModeCloseArmed = false;
       createOrUpdateTray();
+      if (!tray || win.__mineradioIntentionalHide) return;
       win.__mineradioIntentionalHide = true;
       markMainWindowExpectedVisible(win, false, 'tray-hide');
       flushMainWindowFxAutosave('tray-hide').finally(() => {
-        if (win.isDestroyed()) return;
+        if (win.isDestroyed() || appQuitting || !win.__mineradioIntentionalHide) return;
         win.hide();
+        writeStartupState('window-tray-hidden');
         sendWindowState(win);
         scheduleAppMemoryTrim('tray-hide', 2200);
       });
@@ -5889,7 +5930,7 @@ async function createWindowOnce() {
   startMainWindowVisibilityGuard(win);
   showMainWindowSafely(win, 'navigation-complete');
   writeStartupState('ready', { readyAt: Date.now(), port: mainServerPort || Number(process.env.PORT) || 3000 });
-  const qaExitMs = Math.max(0, Math.min(10000, Number(process.env.MINERADIO_STARTUP_QA_EXIT_MS) || 0));
+  const qaExitMs = STARTUP_QA_USER_DATA_PATH && Math.max(0, Math.min(10000, Number(process.env.MINERADIO_STARTUP_QA_EXIT_MS) || 0));
   if (qaExitMs) {
     setTimeout(() => {
       appQuitting = true;

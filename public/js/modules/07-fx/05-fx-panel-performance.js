@@ -220,6 +220,17 @@ function setForegroundFpsMode(mode, silent) {
   }
   if (!silent) showToast(next === 'vsync' ? '前台帧率: 跟随屏幕垂直同步' : ('前台帧率上限: ' + next + ' FPS'));
 }
+function updateDesktopLyricsToggle() {
+  var enabled = !!fx.desktopLyrics;
+  var toggle = document.getElementById('t-desktopLyrics');
+  if (toggle) toggle.classList.toggle('on', enabled);
+  var button = document.getElementById('desktop-lyrics-toggle-btn');
+  if (button) {
+    button.classList.toggle('active', enabled);
+    button.setAttribute('aria-pressed', String(enabled));
+    button.title = enabled ? '关闭桌面歌词' : '开启桌面歌词';
+  }
+}
 function updateFxInputs() {
   normalizeDevelopmentLockedFxState();
   applyShelfCameraDefaultAngle(false);
@@ -365,8 +376,7 @@ function updateFxInputs() {
   if (lyricCameraLockToggle) lyricCameraLockToggle.classList.toggle('on', fx.lyricCameraLock);
   document.getElementById('t-bloom').classList.toggle('on', fx.bloom);
   document.getElementById('t-edge').classList.toggle('on', fx.edge);
-  var desktopLyricsToggle = document.getElementById('t-desktopLyrics');
-  if (desktopLyricsToggle) desktopLyricsToggle.classList.toggle('on', fx.desktopLyrics);
+  updateDesktopLyricsToggle();
   var desktopLyricsClickToggle = document.getElementById('t-desktopLyricsClickThrough');
   if (desktopLyricsClickToggle) desktopLyricsClickToggle.classList.toggle('on', fx.desktopLyricsClickThrough !== false);
   var desktopLyricsCinemaToggle = document.getElementById('t-desktopLyricsCinema');

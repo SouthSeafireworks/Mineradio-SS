@@ -1,5 +1,7 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs
 
@@ -68,3 +70,34 @@ class Playback(unittest.TestCase):
         short = dict(self.report, cookie='fixture=value', listenMs=3000)
         self.assertEqual(main.submit(short)['error'], 'LISTEN_REPORT_NOT_ELIGIBLE')
         connect.assert_not_called()
+
+    @patch('main.encrypt_form', side_effect=AssertionError('unexpected weblog fallback'))
+    @patch('main.upload_ncbl')
+    def test_desktop_worker_routing_and_receipts(self, upload, _web):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / 'profile.json'
+            report = dict(self.report, mode='ncbl', cookie='MUSIC_U=fixture', fee=8,
+                          deviceStateFile=str(state), durationMs=77958, end='interrupt')
+            self.assertEqual(main.submit(report)['error'], 'LISTEN_REPORT_NOT_ELIGIBLE')
+            upload.assert_not_called()
+            upload.return_value = {'accepted': True, 'code': 200}
+            main.submit(dict(report, action='startplay'))
+            start = upload.call_args
+            self.assertEqual(start.args[1:], ('_plv', report['songId'], report['playlistId'], 78))
+            self.assertNotIn('fixture', state.read_text())
+            upload.return_value = {'accepted': True, 'code': 200, 'playedSeconds': 5}
+            self.assertEqual(main.submit(dict(report, listenMs=5900))['seconds'], 5)
+            self.assertEqual(upload.call_args.kwargs['played_seconds'], 5)
+            self.assertTrue(upload.call_args.kwargs['interrupted'])
+            self.assertEqual(upload.call_args.kwargs['profile'], start.kwargs['profile'])
+            self.assertEqual(upload.call_args.kwargs['fee'], 8)
+            upload.return_value = {'accepted': False, 'code': 200, 'error': 'FILE_NOT_IN_SUCCESSFILES'}
+            result = main.submit(dict(report, listenMs=80000, offsetSeconds=5, end='playend'))
+            self.assertEqual(upload.call_args.args[1], '_pld')
+            self.assertEqual(upload.call_args.kwargs['played_seconds'], 73)
+            self.assertFalse(upload.call_args.kwargs['interrupted'])
+            self.assertFalse(result['retryable'])
+            self.assertEqual(result['error'], 'NETEASE_NCBL_FILE_NOT_IN_SUCCESSFILES')
+            for reason, retry in [('NETWORK_AFTER_SEND: TimeoutError', False), ('NETWORK_CONNECT_FAILED', True)]:
+                upload.return_value = {'accepted': False, 'error': reason}
+                self.assertEqual(main.submit(dict(report, listenMs=6000))['retryable'], retry)

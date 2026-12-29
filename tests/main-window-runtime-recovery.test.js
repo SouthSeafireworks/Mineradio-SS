@@ -73,7 +73,7 @@ function testRendererGoneDelayedRecovery() {
   assert.match(recoveryBlock, /const keepIntentionallyHidden = win\.__mineradioIntentionalHide === true/, 'recovery must snapshot tray hide state');
   assert.match(
     recoveryBlock,
-    /win\.__mineradioIntentionalHide = keepIntentionallyHidden;\s*if \(!keepIntentionallyHidden\) showMainWindowSafely\(win, `renderer-recovered-\$\{attempt\}`\);\s*else sendWindowState\(win\)/,
+    /if \(!win\.__mineradioIntentionalHide\) showMainWindowSafely\(win, `renderer-recovered-\$\{attempt\}`\);\s*else sendWindowState\(win\)/,
     'renderer recovery must not foreground the tray-hidden window'
   );
 
@@ -132,7 +132,43 @@ function testWindowVisibilityAndSystemWakeGuards() {
   assert.match(mainText, /powerMonitor\.on\('unlock-screen',[\s\S]{0,160}restoreUnexpectedMainWindowVisibility\(mainWindow, 'screen-unlock'\)/, 'screen unlock must check main window visibility');
 }
 
+function testMinimizeInputAttribution() {
+  const state = { readyAt: Date.now() };
+  const pointer = { x: 10, y: 10 };
+  let idle = 0;
+  const vm = require('node:vm');
+  const ctx = {
+    startupCompleted: true, startupState: state, MAIN_WINDOW_MINIMIZE_INTENT_TTL_MS: 3000,
+    WINDOWS_WM_SYSCOMMAND: 0x112, WINDOWS_SC_MINIMIZE: 0xf020, process: { platform: 'win32' }, Buffer,
+    powerMonitor: { getSystemIdleTime: () => idle },
+    screen: {
+      getCursorScreenPoint: () => pointer,
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 100, height: 80 } }),
+    },
+  };
+  vm.runInNewContext(sourceBlock(mainText, 'function pointInBounds(', 'function handleDesktopLyricsGlobalMiddleClick(')
+    + sourceBlock(mainText, 'function windowMessageUnsignedValue(', 'function positionWallpaperWindow('), ctx);
+  const win = { isDestroyed: () => false, hookWindowMessage(_, callback) { this.command = callback; } };
+  ctx.hookMainWindowMinimizeIntent(win);
+  function command() {
+    win.command(0xf020, 0);
+    return ctx.consumeMainWindowMinimizeIntent(win);
+  }
+  assert.equal(command().intentional, false, 'unlocated command during startup');
+  pointer.y = 90;
+  assert.equal(command().reason, 'native-system-command', 'taskbar remains usable during startup');
+  state.readyAt -= 5000;
+  pointer.y = 10;
+  idle = 30;
+  assert.equal(command().intentional, false, 'unattended system message is recoverable');
+  idle = 0;
+  assert.equal(command().intentional, true, 'normal native minimize');
+  ctx.armMainWindowMinimizeIntent(win, 'renderer-window-control');
+  assert.equal(command().reason, 'renderer-window-control', 'native echo must not obscure the button click');
+}
+
 testLoginWishTitle();
+testMinimizeInputAttribution();
 testWallpaperEngineElevationBroker();
 testRendererGoneDelayedRecovery();
 testWindowVisibilityAndSystemWakeGuards();

@@ -8,6 +8,8 @@ function songFromListenRecord(record) {
     source: provider,
     type: record.type || (provider === 'qq' ? 'qq' : 'song'),
     id: record.id || record.mid || record.key || '',
+    albumId: record.albumId || '',
+    fee: record.fee,
     mid: record.mid || '',
     songmid: record.mid || '',
     mediaMid: record.mediaMid || '',

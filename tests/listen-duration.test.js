@@ -16,17 +16,18 @@ vm.runInNewContext(server.slice(server.indexOf('function normalizeListenReportPr
 
 const drain = () => new Promise(resolve => setImmediate(resolve));
 
-async function player(duration, extra = {}, queueSource = null) {
+async function player(duration, extra = {}, queueSource = null, mode = 'weblog') {
   let now = 100000;
   const sent = [];
   const starts = [];
-  const store = new Map();
+  const store = new Map([['mineradio-netease-listen-mode', mode]]);
   const song = { id: '2043177987', provider: 'netease', ...extra };
   const playQueue = [song];
   const audio = { currentTime: 0, duration, paused: false };
   const ctx = {
     audio, listenSession: null, listenStatsState: { history: [], songs: {}, artists: {} },
     activeRadioContext: null, emptyHomeActive: false, HOME_LISTEN_STATS_KEY: 'stats',
+    loginStatus: { loggedIn: true, userId: 42 },
     playQueue, queueHydrationState: { queueRef: playQueue, provider: 'netease', sourceId: queueSource },
     Date: class extends Date { static now() { return now; } },
     queueItemKey: item => item.id, currentCoverSong: () => song,
@@ -157,6 +158,109 @@ test('closing the player leaves the local record without submitting a track swit
   ctx.finalizeListenSession(false, 'exit');
   assert.equal(ctx.listenStatsState.history.length, 1);
   assert.equal(sent.length, 0);
+});
+
+test('desktop mode carries fractional tails across pauses and locks the channel and account per play', async () => {
+  const { ctx, audio, song, play, sent, starts, wait } = await player(21.96, { fee: 8 }, '987', 'ncbl');
+  assert.equal(starts[0].durationMs, 21960);
+  assert.equal(starts[0].song.fee, 8);
+  assert.equal(starts[0].context.playlistId, '987');
+  play(4999);
+  ctx.flushListenSessionPlatformReport(false);
+  assert.equal(sent.length, 0);
+  play(901);
+  audio.paused = true;
+  ctx.flushListenSessionPlatformReport(false);
+  ctx.flushListenSessionPlatformReport(false);
+  wait(60000);
+  ctx.neteaseListenMode = 'weblog';
+  ctx.loginStatus.userId = 43;
+  audio.paused = false;
+  ctx.prepareListenSessionSwitch(song, true);
+  ctx.beginListenSession(song, null);
+  play(15000);
+  ctx.flushListenSessionPlatformReport(false);
+  play(1060);
+  ctx.finalizeListenSession(true);
+  for (let i = 0; i < 3; i++) { await drain(); ctx.flushPendingListenReports(); }
+  assert.equal(starts.length, 1);
+  assert.deepEqual(sent.map(r => [r.offsetSeconds, r.listenMs, r.end]), [
+    [0, 5900, 'interrupt'], [5, 15900, 'interrupt'], [20, 1960, 'playend'],
+  ]);
+  for (const report of [...starts, ...sent]) {
+    assert.equal(report.mode, 'ncbl');
+    assert.equal(report.accountId, '42');
+    assert.equal(report.sessionId, starts[0].sessionId);
+    assert.equal(rules.validateListenReport(report).eligible, true);
+  }
+  assert.equal(ctx.listenStatsState.history[0].listenMs, 21960);
+  ctx.beginListenSession(song, null);
+  assert.equal(starts[1].mode, 'weblog');
+  assert.equal(starts[1].accountId, '43');
+});
+
+test('desktop reporting waits for metadata, excludes seeks and caps the exit segment by duration', async () => {
+  const { ctx, audio, starts, sent, play } = await player(NaN, {}, null, 'ncbl');
+  assert.equal(starts.length, 0);
+  audio.duration = 10;
+  play(5200);
+  await drain();
+  ctx.flushListenSessionPlatformReport(false);
+  audio.currentTime = 0;
+  ctx.handleListenSeek(audio, 'seeked');
+  play(8400);
+  ctx.finalizeListenSession(false, 'exit');
+  await drain();
+  ctx.flushPendingListenReports();
+  assert.equal(starts.length, 1);
+  assert.deepEqual(sent.map(r => [r.offsetSeconds, r.listenMs]), [[0, 5200], [5, 5000]]);
+  assert.equal(rules.validateListenReport({ ...sent[1], listenMs: 99999 }).listenMs, 5000);
+  assert.equal(rules.validateListenReport({ ...sent[1], mode: 'both' }).eligible, false);
+  assert.equal(rules.validateListenReport({ ...sent[1], offsetSeconds: -1 }).eligible, false);
+});
+
+test('desktop receipts survive restart; only a confirmed pre-send failure permits another upload', async () => {
+  let disk = '{}';
+  const requests = [];
+  const outcomes = [{ code: 200 }, { error: 'NETEASE_NCBL_NETWORK_CONNECT_FAILED', retryable: true },
+    { code: 200, seconds: 6 }, { error: 'NETEASE_NCBL_NETWORK_AFTER_SEND', retryable: false }];
+  function boot() {
+    const ctx = {
+      fs: { readFileSync: () => disk, mkdirSync() {}, writeFileSync: (_, data) => { disk = data; }, renameSync() {} },
+      LISTEN_SYNC_JOURNAL_FILE: 'test/listen-sync-journal.json', LISTEN_SYNC_JOURNAL_LIMIT: 600,
+      process: { pid: 1 }, crypto: require('node:crypto'), path, userCookie: 'private-fixture',
+      getLoginInfo: async () => ({ loggedIn: true, userId: 42 }),
+      submitNeteaseListen: async (r, cookie, device) => {
+        requests.push({ mode: r.mode, device });
+        return outcomes.shift();
+      },
+    };
+    vm.runInNewContext(server.slice(server.indexOf('function loadListenSyncJournal('),
+      server.indexOf('function applySystemCertificateAuthorities(')) + server.slice(
+      server.indexOf('function normalizeListenReportProvider('), server.indexOf('function loginEasterEggGateUnlocked(')), ctx);
+    return ctx.handlePlatformListenReport;
+  }
+  const send = boot();
+  const start = { mode: 'ncbl', accountId: '42', action: 'startplay', provider: 'netease',
+    sessionId: 'desktop-listen-1', song: { id: '123' }, durationMs: 14000 };
+  const segment = { ...start, action: 'play', listenMs: 6000, end: 'interrupt' };
+  const tail = { ...segment, offsetSeconds: 6, completed: true, end: 'playend', listenMs: 8000 };
+  await Promise.all([send(start), send(start)]);
+  assert.equal((await send({ ...segment, mode: 'weblog' })).reason, 'LISTEN_SESSION_MISMATCH');
+  assert.equal((await send(segment)).retryable, true);
+  assert.equal((await send(segment)).reportedSeconds, 6);
+  assert.equal((await send(tail)).retryable, false);
+  const again = boot();
+  assert.equal((await again(segment)).duplicate, true);
+  const lost = await again(tail);
+  assert.equal(lost.platformSubmitted, false);
+  assert.equal(lost.accountDurationSync, 'delivery_unknown');
+  assert.equal((await again({ ...start, accountId: '43' })).reason, 'NETEASE_LOGIN_REQUIRED');
+  assert.deepEqual(requests.map(r => r.mode), Array(4).fill('ncbl'));
+  assert.equal(new Set(requests.map(r => r.device)).size, 1);
+  assert.match(requests[0].device, /ncbl-devices/);
+  assert.doesNotMatch(disk, /private-fixture/);
+  assert.deepEqual(Object.values(JSON.parse(disk).ncblDay.seconds), [14]);
 });
 
 test('a failed start in flight cannot erase the matching queued completion', async () => {

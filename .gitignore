@@ -30,6 +30,7 @@ spotify-credentials.json
 .spotify-token.json
 spotify-token.json
 listen-sync-journal.json
+ncbl-devices/
 login-easter-egg.json
 login-easter-egg-state.json
 current-fx-autosave.json
@@ -69,3 +70,8 @@ tmp/
 *.png.tmp
 verification/
 screenshots/
+
+# Local analysis reports
+分析报告.md
+网易云桌面端NCBL上报实测报告-*.md
+网易云音乐播放上报排查报告-*.md

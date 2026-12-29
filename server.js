@@ -142,15 +142,14 @@ const CUEFIELD_FEEDBACK_FILE = process.env.CUEFIELD_FEEDBACK_FILE || path.join(_
 const LISTEN_SYNC_JOURNAL_FILE = process.env.MINERADIO_LISTEN_SYNC_FILE || path.join(__dirname, 'data', 'listen-sync-journal.json');
 const LISTEN_SYNC_JOURNAL_LIMIT = 600;
 const APP_PACKAGE = readPackageInfo();
-const APP_VERSION = process.env.MINERADIO_VERSION || APP_PACKAGE.version || '2.2.0';
+const APP_VERSION = process.env.MINERADIO_VERSION || APP_PACKAGE.version || '2.2.1';
 const UPDATE_CONFIG = readUpdateConfig(APP_PACKAGE);
 const qishuiAudioDecryptor = new TrackDecryptor();
 const qishuiAudioDecryptCache = new Map();
 const QISHUI_AUDIO_DECRYPT_CACHE_MAX_BYTES = 96 * 1024 * 1024;
 let qishuiAudioDecryptCacheBytes = 0;
 const UPDATE_FALLBACK_NOTES = [
-  '本次下载入口已更换，请使用公告中的新网盘链接，并更新旧收藏。',
-  '修复音乐接口的登录、账号识别与播放稳定性问题。',
+  '请在 Mineradio-SS 的 GitHub 发布页面查看更新内容。',
 ];
 const OPEN_METEO_FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
 const OPEN_METEO_GEOCODE_URL = 'https://geocoding-api.open-meteo.com/v1/search';
@@ -167,7 +166,7 @@ function loadListenSyncJournal() {
   try {
     const parsed = JSON.parse(fs.readFileSync(LISTEN_SYNC_JOURNAL_FILE, 'utf8'));
     const entries = parsed && parsed.entries && typeof parsed.entries === 'object' ? parsed.entries : {};
-    return { version: 1, entries };
+    return { version: 1, entries, ncblDay: parsed.ncblDay };
   } catch (_) {
     return { version: 1, entries: {} };
   }
@@ -199,14 +198,22 @@ function rememberListenSyncSubmission(key, result) {
   listenSyncJournal.entries[key] = {
     provider: result.provider,
     songId: String(result.songId || ''),
+    mode: result.mode,
+    action: result.action,
+    end: result.end,
+    listenMs: result.listenMs,
+    reportedSeconds: result.reportedSeconds,
+    error: result.error,
     submittedAt: Date.now(),
     accountDurationSync: result.accountDurationSync || 'unsupported',
     historySynced: !!result.historySynced,
   };
   try {
     persistListenSyncJournal();
+    return true;
   } catch (err) {
     console.warn('[ListenSyncJournal]', err.message);
+    return false;
   }
 }
 
@@ -4502,10 +4509,19 @@ function validateListenReport(body) {
   const listenMs = Math.max(0, Math.min(12 * 60 * 60 * 1000, Math.round(Number(body.listenMs) || 0)));
   const durationMs = Math.max(0, Math.min(12 * 60 * 60 * 1000, Math.round(Number(body.durationMs) || 0)));
   const netease = provider === 'netease';
+  const mode = netease ? (body.mode == null ? 'weblog' : body.mode) : undefined;
+  const desktop = mode === 'ncbl';
+  const offsetSeconds = desktop && body.offsetSeconds != null ? body.offsetSeconds : 0;
   const action = body.action || 'play'; // Pending entries from older versions have no action.
   const starting = netease && action === 'startplay';
-  const cappedListenMs = durationMs > 0 ? Math.min(listenMs, durationMs + (netease ? 0 : 2500)) : listenMs;
-  const requiredMs = netease ? (starting ? 0 : 3001) : Math.max(5000, durationMs > 0
+  const naturalEnd = body.completed === true && body.end === 'playend';
+  const availableMs = desktop ? Math.max(0, Math.min(durationMs, 10800000) - offsetSeconds * 1000)
+    : durationMs ? durationMs + (netease ? 0 : 2500) : Infinity;
+  const cappedListenMs = Math.min(listenMs, availableMs);
+  let requiredMs = 3001;
+  if (starting) requiredMs = 0;
+  else if (desktop) requiredMs = naturalEnd ? 1000 : 5000;
+  else if (!netease) requiredMs = Math.max(5000, durationMs > 0
     ? (durationMs <= 30000 ? durationMs * 0.8 : Math.min(30000, durationMs * 0.5))
     : 30000);
   const eligible = !!(
@@ -4513,6 +4529,8 @@ function validateListenReport(body) {
     songId &&
     sessionId.length >= 8 &&
     (starting || action === 'play') &&
+    (!netease || mode === 'weblog' || desktop) &&
+    (!desktop || (durationMs > 0 && Number.isInteger(offsetSeconds) && offsetSeconds >= 0 && (!starting || offsetSeconds === 0))) &&
     (!netease || /^[1-9]\d{0,23}$/.test(songId)) &&
     cappedListenMs >= requiredMs &&
     song.type !== 'local' &&
@@ -4528,8 +4546,11 @@ function validateListenReport(body) {
     song,
     songId,
     sessionId,
+    mode,
+    accountId: netease ? String(body.accountId || '') : '',
+    offsetSeconds,
     action,
-    end: body.end === 'playend' || body.end === 'interrupt' ? body.end : 'ui',
+    end: desktop ? (naturalEnd ? 'playend' : 'interrupt') : (body.end === 'playend' || body.end === 'interrupt' ? body.end : 'ui'),
     listenMs: starting ? 0 : cappedListenMs,
     durationMs,
     completed: body.completed === true,
@@ -4541,13 +4562,64 @@ function validateListenReport(body) {
 
 const pendingNeteaseReports = new Map();
 
+async function submitDesktopListen(report, credential, userId, journalKey, base) {
+  const account = crypto.createHash('sha256').update(String(userId)).digest('hex').slice(0, 24);
+  const deviceFile = path.join(path.dirname(LISTEN_SYNC_JOURNAL_FILE), 'ncbl-devices', account + '.json');
+  const date = new Date().toDateString();
+  if (listenSyncJournal.ncblDay?.date !== date || !listenSyncJournal.ncblDay.seconds) {
+    listenSyncJournal.ncblDay = { date, seconds: {} };
+  }
+  const totals = listenSyncJournal.ncblDay.seconds;
+  const seconds = report.end === 'playend' ? Math.round(report.listenMs / 1000) : Math.floor(report.listenMs / 1000);
+  const used = Number(totals[account]) || 0;
+  if (used + seconds > 86400) return { ...base, accepted: false, reason: 'LISTEN_DAILY_LIMIT', retryable: false };
+
+  // Reserve before starting the worker. If the app exits or loses the reply,
+  // the persisted queue cannot send this segment a second time on restart.
+  totals[account] = used + seconds;
+  const uncertain = { ...base, accepted: false, accountDurationSync: 'delivery_unknown', retryable: false };
+  if (!rememberListenSyncSubmission(journalKey, uncertain)) {
+    delete listenSyncJournal.entries[journalKey];
+    totals[account] -= seconds;
+    return { ...base, accepted: false, error: 'LISTEN_JOURNAL_UNAVAILABLE', retryable: true };
+  }
+  let result;
+  try {
+    result = await submitNeteaseListen(report, credential, deviceFile);
+  } catch (_) {
+    return { ...uncertain, error: 'NETEASE_NCBL_WORKER' };
+  }
+  if (result.retryable === true && result.error === 'NETEASE_NCBL_NETWORK_CONNECT_FAILED') {
+    // Both connection attempts failed before any request bytes were sent.
+    totals[account] -= seconds;
+    delete listenSyncJournal.entries[journalKey];
+    persistListenSyncJournal();
+    return { ...base, accepted: false, error: result.error, retryable: true };
+  }
+  if (result.error || result.code !== 200) {
+    const failed = { ...uncertain, error: result.error || 'NETEASE_NCBL_FAILED' };
+    if (result.code === 301 || result.code === 401 || result.error === 'NETEASE_LOGIN_REQUIRED') {
+      failed.error = 'NETEASE_LOGIN_REQUIRED';
+    }
+    if (failed.error === 'NETEASE_LOGIN_REQUIRED' || /^NETEASE_NCBL_(INPUT|REJECTED_CODE_|FILE_NOT_IN_SUCCESSFILES)/.test(failed.error)) {
+      totals[account] -= seconds;
+      failed.accountDurationSync = 'rejected';
+    }
+    rememberListenSyncSubmission(journalKey, failed);
+    return failed;
+  }
+  return result;
+}
+
 async function handlePlatformListenReport(body) {
   const report = validateListenReport(body);
   const base = {
     provider: report.provider || 'unknown',
     songId: report.songId,
     sessionId: report.sessionId,
+    mode: report.mode,
     action: report.action,
+    end: report.action === 'play' ? report.end : undefined,
     listenMs: report.listenMs,
     durationMs: report.durationMs,
     completed: report.completed,
@@ -4569,10 +4641,24 @@ async function handlePlatformListenReport(body) {
   if (report.provider === 'netease') credential = userCookie;
   else if (report.provider === 'qishui') credential = qishuiCookie;
   // Preserve old completion keys; a start must never suppress its matching duration.
-  const journalKey = listenSyncJournalKey(report.provider, credential, report.sessionId)
-    + (report.action === 'startplay' ? ':startplay' : '');
+  const accountKey = report.accountId ? 'user:' + report.accountId : credential;
+  const sessionKey = listenSyncJournalKey(report.provider, accountKey, report.sessionId);
+  const journalKey = sessionKey + (report.action === 'startplay' ? ':startplay'
+    : report.offsetSeconds ? ':at:' + report.offsetSeconds : '');
+  if (report.provider === 'netease') {
+    for (const key of [sessionKey + ':startplay', sessionKey, journalKey]) {
+      const bound = pendingNeteaseReports.get(key) || listenSyncJournal.entries[key];
+      if (bound && ((bound.mode || 'weblog') !== report.mode || bound.songId !== report.songId)) {
+        return { ...base, accepted: false, retryable: false, reason: 'LISTEN_SESSION_MISMATCH' };
+      }
+    }
+    if (pendingNeteaseReports.has(journalKey)) return pendingNeteaseReports.get(journalKey).submission;
+  }
   const previous = listenSyncJournal.entries[journalKey];
   if (previous) {
+    if (previous.accountDurationSync === 'delivery_unknown' || previous.accountDurationSync === 'rejected') {
+      return { ...base, ...previous, accepted: false, duplicate: true, retryable: false };
+    }
     return Object.assign(base, previous, {
       accepted: true,
       duplicate: true,
@@ -4581,13 +4667,20 @@ async function handlePlatformListenReport(body) {
   }
 
   if (report.provider === 'netease') {
-    if (pendingNeteaseReports.has(journalKey)) return pendingNeteaseReports.get(journalKey);
     const submission = (async () => {
       const info = await getLoginInfo();
-      if (!credential || !info.loggedIn || credential !== userCookie) {
+      if (report.mode === 'ncbl' && report.accountId && credential && credential === userCookie && !info.loggedIn && info.hasCookie) {
+        // A temporary outage during the login lookup occurs before the upload.
+        return { ...base, accepted: false, error: 'NETEASE_LOGIN_CHECK_UNAVAILABLE', retryable: true };
+      }
+      if (!credential || !info.loggedIn || credential !== userCookie || (report.mode === 'ncbl' && !info.userId) ||
+          (report.accountId && report.accountId !== String(info.userId))) {
         return { ...base, accepted: true, reason: 'NETEASE_LOGIN_REQUIRED' };
       }
-      const result = await submitNeteaseListen(report, credential);
+      const result = report.mode === 'ncbl'
+        ? await submitDesktopListen(report, credential, info.userId, journalKey, base)
+        : await submitNeteaseListen(report, credential);
+      if (result.accepted === false) return result;
       if (result.code === 301 || result.code === 401 || result.error === 'NETEASE_LOGIN_REQUIRED') {
         return { ...base, accepted: true, reason: 'NETEASE_LOGIN_REQUIRED' };
       }
@@ -4601,7 +4694,7 @@ async function handlePlatformListenReport(body) {
       rememberListenSyncSubmission(journalKey, submitted);
       return submitted;
     })();
-    pendingNeteaseReports.set(journalKey, submission);
+    pendingNeteaseReports.set(journalKey, { mode: report.mode, songId: report.songId, submission });
     try {
       return await submission;
     } finally {

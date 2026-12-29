@@ -7,10 +7,16 @@ import re
 import secrets
 import string
 import sys
+from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+if not getattr(sys, 'frozen', False):
+    sys.path.insert(0, str(Path(__file__).resolve().parent / 'ncbl-listen-reporter'))
+
+from ncbl import DeviceProfile, parse_cookie_string, upload_ncbl
 
 
 HOST = 'clientlogusf.music.163.com'
@@ -75,7 +81,45 @@ def build_event(report):
     return {'action': action, 'json': fields}
 
 
+def submit_desktop(report):
+    cookie = report.get('cookie', '')
+    if '\r' in cookie or '\n' in cookie or not parse_cookie_string(cookie).get('MUSIC_U'):
+        return {'error': 'NETEASE_LOGIN_REQUIRED'}
+    action = report['action']
+    duration = report['durationMs']
+    if action not in ('startplay', 'play') or type(duration) is not int or not 0 < duration <= 43_200_000:
+        raise ValueError('invalid desktop event')
+    interrupted = report.get('end') != 'playend'
+    seconds = 0
+    if action == 'play':
+        played = report['listenMs']
+        offset = report.get('offsetSeconds', 0)
+        if type(played) is not int or type(offset) is not int or offset < 0:
+            raise ValueError('invalid desktop segment')
+        played = min(played, min(duration, 10_800_000) - offset * 1000)
+        if played < (5000 if interrupted else 1000):
+            return {'error': 'LISTEN_REPORT_NOT_ELIGIBLE'}
+        seconds = (played + (0 if interrupted else 500)) // 1000
+
+    profile = DeviceProfile.load(report['deviceStateFile'], device_name='Mineradio')
+    result = upload_ncbl(
+        cookie, '_plv' if action == 'startplay' else '_pld', report['songId'],
+        report['playlistId'], (duration + 500) // 1000, fee=report.get('fee', 0),
+        played_seconds=seconds, interrupted=interrupted, profile=profile, timeout=5,
+    )
+    # The library also checks that successfiles contains this exact upload.
+    if not result.get('accepted'):
+        reason = (result.get('error') or 'FAILED').split(':', 1)[0]
+        return {'error': 'NETEASE_NCBL_' + reason, 'code': result.get('code'),
+                'retryable': reason == 'NETWORK_CONNECT_FAILED'}
+    return {'code': 200, 'seconds': result.get('playedSeconds')}
+
+
 def submit(report):
+    if report.get('mode') == 'ncbl':
+        return submit_desktop(report)
+    if report.get('mode', 'weblog') != 'weblog':
+        raise ValueError('invalid report mode')
     event = build_event(report)
     if event is None:
         return {'error': 'LISTEN_REPORT_NOT_ELIGIBLE'}
@@ -111,12 +155,16 @@ def submit(report):
 
 
 def main():
+    prefix = 'NETEASE_WEBLOG_'
     try:
-        result = submit(json.load(sys.stdin.buffer))
+        report = json.load(sys.stdin.buffer)
+        if report.get('mode') == 'ncbl':
+            prefix = 'NETEASE_NCBL_'
+        result = submit(report)
     except (KeyError, TypeError, ValueError, AttributeError):
-        result = {'error': 'NETEASE_WEBLOG_INPUT'}
+        result = {'error': prefix + 'INPUT'}
     except (OSError, http.client.HTTPException):
-        result = {'error': 'NETEASE_WEBLOG_NETWORK'}
+        result = {'error': prefix + 'NETWORK'}
     # Only structured status is returned. Never echo a request, URL, or error body.
     sys.stdout.write(compact(result))
 

@@ -38,7 +38,6 @@ function memoryAutoConfigPayload(runNow) {
     mask: normalizeMemorySystemMask(fx && fx.memorySystemMask),
     intervalMin: Math.max(5, Math.round(Number(fx && fx.memorySystemIntervalMin) || 30)),
     thresholdPercent: Math.max(50, Math.min(98, Math.round(Number(fx && fx.memorySystemThresholdPercent) || 78))),
-    autoElevate: !!(fx && fx.memorySystemAutoElevate),
     runNow: runNow === true
   };
 }
@@ -123,9 +122,7 @@ function updateMemoryControls() {
     if (!el) return;
     el.classList.remove('dev-locked');
     el.setAttribute('aria-disabled', 'false');
-    el.title = systemAvailable
-      ? 'Mem Reduct will run only after Mineradio is hidden/minimized and threshold/interval allow it.'
-      : 'System-level Mem Reduct is not confirmed by the desktop process yet; app trim remains active.';
+    el.title = id === 't-memorySystemAutoElevate' ? '仅手动点击提权释放时请求管理员权限' : '仅在窗口隐藏或最小化后按阈值和间隔释放，不会自动提权';
   });
   document.querySelectorAll('#memory-mask-seg [data-memory-mask]').forEach(function (btn) {
     var bit = MEMORY_REDUCT_MASK_BITS[btn.getAttribute('data-memory-mask')] || 0;
@@ -141,11 +138,9 @@ function updateMemoryControls() {
         ? 'Manual system memory release. Mineradio skips it while the main window is visible to avoid CPU spikes.'
         : 'System-level purge is unavailable; background app trim remains active.';
     } else if (index > 1) {
-      btn.disabled = !systemAvailable;
-      btn.classList.toggle('dev-locked', !systemAvailable);
-      btn.title = systemAvailable
-        ? 'Manual elevated release. Minimize or hide Mineradio first; the foreground window is skipped to avoid CPU spikes.'
-        : 'System-level purge is unavailable; background app trim remains active.';
+      btn.disabled = !systemAvailable || !fx.memorySystemAutoElevate;
+      btn.classList.toggle('dev-locked', btn.disabled);
+      btn.title = btn.disabled ? '手动提权释放未启用' : '手动请求管理员权限释放内存';
     }
   });
   setRange('fx-memory-interval', fx.memorySystemIntervalMin);

@@ -17,6 +17,7 @@ scheduleUiWarmTask(function () {
 applyUserCapsuleAutoHideState();
 applyFxFabAutoHideState();
 initializeDesktopCloseBehavior();
+bindNeteaseListenModeControls();
 applyStartupAutoplayUi();
 applyControlsAutoHidePreference();
 applyDesktopLyricsState(false);

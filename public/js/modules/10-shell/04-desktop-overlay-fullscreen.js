@@ -1485,6 +1485,8 @@ function desktopWindowReducedMotion() {
 }
 
 function clearDesktopWindowTransitionClasses() {
+  clearTimeout(desktopWindowMinimizeTimer);
+  clearTimeout(desktopWindowRestoreTimer);
   document.body.classList.remove('desktop-window-minimizing');
   document.body.classList.remove('desktop-window-restoring');
 }
@@ -1505,7 +1507,7 @@ function animateDesktopWindowMinimize(api, activationEvent) {
   document.body.classList.add('desktop-window-minimizing');
   desktopWindowMinimizeTimer = setTimeout(function () {
     document.body.classList.remove('desktop-window-minimizing');
-    api.minimize();
+    if (!document.hidden && document.hasFocus()) api.minimize();
   }, 150);
 }
 
@@ -1606,15 +1608,20 @@ function toggleFullscreen() {
     btn.addEventListener('click', function (e) {
       e.preventDefault();
       e.stopPropagation();
+      if (!e.isTrusted || document.hidden || !btn.getClientRects().length) return;
+      // Don't leave Enter focused on Close/Minimize after a tray restore.
+      btn.blur();
       var action = btn.getAttribute('data-window-action');
       if (action === 'minimize') animateDesktopWindowMinimize(api, e);
       if (action === 'maximize') toggleFullscreen();
       if (action === 'close') {
+        clearDesktopWindowTransitionClasses();
         saveLastPlaybackSnapshot(true, 'window-close');
         api.close(closeBehaviorPreference);
       }
     });
   });
+  window.addEventListener('blur', clearDesktopWindowTransitionClasses);
 
   if (typeof api.onDesktopLyricsLockState === 'function') {
     api.onDesktopLyricsLockState(function (payload) {
@@ -1629,12 +1636,7 @@ function toggleFullscreen() {
   }
   if (typeof api.onDesktopLyricsEnabledState === 'function') {
     api.onDesktopLyricsEnabledState(function (payload) {
-      var enabled = !!(payload && payload.enabled);
-      if (fx.desktopLyrics === enabled) return;
-      fx.desktopLyrics = enabled;
-      updateFxInputs();
-      saveLyricLayout({ user: true, reason: 'desktopLyrics' });
-      showToast(enabled ? '桌面歌词已开启' : '桌面歌词已关闭');
+      setDesktopLyricsPreference(!!(payload && payload.enabled), true);
     });
   }
 
